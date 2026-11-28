@@ -17,6 +17,21 @@ npm run dev -- --port 5173
 
 请使用 localhost 或 HTTPS；导入文件的内容校验需要安全浏览器环境。应用不需要 API Key，也不会连接图片生成服务。
 
+## GitHub Pages
+
+在线地址：<https://louislu010.github.io/lrc-web/>。
+
+推送到 `main` 后，`.github/workflows/pages.yml` 会安装依赖、运行单元测试、构建并部署。仓库的 Settings → Pages → Build and deployment 使用 GitHub Actions。构建路径自动采用 Pages 提供的站点子路径，样片与静态资源会随之适配。
+
+本机检查相同部署路径：
+
+```sh
+npm run build -- --base=/lrc-web/
+npm run preview -- --base=/lrc-web/ --port 4173
+```
+
+打开 `http://localhost:4173/lrc-web/`。在线站点的照片和修改仍保存在访问者自己的浏览器中，不会写入 GitHub 仓库，也不会自动迁移本机 localhost 目录。
+
 ## 当前可用功能
 
 | 模块 | 已实现 |
