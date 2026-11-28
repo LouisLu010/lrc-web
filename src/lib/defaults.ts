@@ -1,0 +1,25 @@
+import type { EditSettings, HslChannel, Preset } from '../types';
+
+export const HSL_CHANNELS: HslChannel[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
+
+export function defaultEdits(): EditSettings {
+  return {
+    exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
+    temperature: 0, tint: 0, vibrance: 0, saturation: 0, clarity: 0, dehaze: 0,
+    sharpness: 0, vignette: 0, grain: 0, monochrome: false, rotation: 0,
+    straighten: 0, flipHorizontal: false, crop: null,
+    curve: [{ x: 0, y: 0 }, { x: 0.25, y: 0.25 }, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.75 }, { x: 1, y: 1 }],
+    hsl: Object.fromEntries(HSL_CHANNELS.map((channel) => [channel, { hue: 0, saturation: 0, luminance: 0 }])) as EditSettings['hsl'],
+    masks: [],
+  };
+}
+
+export const PRESETS: Preset[] = [
+  { id: 'natural', name: '自然 · 清透', group: '风景', settings: { contrast: 8, highlights: -25, shadows: 20, vibrance: 18, clarity: 8 } },
+  { id: 'alpine', name: '山野 · 冷翠', group: '风景', settings: { temperature: -10, contrast: 16, highlights: -35, shadows: 28, vibrance: 24, dehaze: 10, vignette: -8 } },
+  { id: 'golden', name: '日落 · 金色时刻', group: '风景', settings: { temperature: 22, tint: 6, contrast: 10, highlights: -18, shadows: 12, vibrance: 15 } },
+  { id: 'film', name: '胶片 · 经典 400', group: '创意', settings: { temperature: 8, contrast: -12, blacks: 20, highlights: -25, saturation: -12, grain: 18, vignette: -15 } },
+  { id: 'cinema', name: '电影 · 青橙', group: '创意', settings: { contrast: 22, highlights: -28, shadows: 15, temperature: -8, tint: 8, saturation: -8, vignette: -22 } },
+  { id: 'bw', name: '黑白 · 银盐', group: '黑白', settings: { monochrome: true, contrast: 30, highlights: -20, shadows: 12, grain: 12, vignette: -10 } },
+  { id: 'soft', name: '人像 · 柔光', group: '人像', settings: { temperature: 6, contrast: -8, highlights: -20, shadows: 15, clarity: -12, vibrance: 8 } },
+];

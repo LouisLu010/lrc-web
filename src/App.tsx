@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
+import { AlertCircle, Check, ChevronDown, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
+import type { EditSettings, HistogramData, Module, PhotoRecord } from './types';
+import { useCatalog } from './hooks/useCatalog';
+import { applyPhotoEdits } from './lib/catalog';
+import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
+import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
+import { Sidebar } from './components/Sidebar';
+import { Inspector, type EditTool } from './components/Inspector';
+import { DevelopWorkspace } from './components/DevelopWorkspace';
+import { LibraryWorkspace } from './components/LibraryWorkspace';
+import { Filmstrip } from './components/Filmstrip';
+import { PublicationWorkspace } from './components/PublicationWorkspace';
+import { AlbumDialog, ExportDialog, HelpDialog, ImportDialog } from './components/Dialogs';
+import { Modal } from './components/Controls';
+import './styles.css';
+
+const MODULES: { id: Module; name: string }[] = [
+  { id: 'library', name: '图库' }, { id: 'develop', name: '修改照片' }, { id: 'book', name: '画册' },
+  { id: 'slideshow', name: '幻灯片' }, { id: 'print', name: '打印' }, { id: 'web', name: 'Web' },
+];
+
+export default function App() {
+  const catalog = useCatalog();
+  const { photos, activePhoto, selectedId, setSelectedId, ready, busy } = catalog;
+  const [module, setModule] = useState<Module>('develop');
+  const [filter, setFilter] = useState<LibraryFilter>(INITIAL_FILTER);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [histogram, setHistogram] = useState<HistogramData | null>(null);
+  const [tool, setTool] = useState<EditTool>('adjust');
+  const [cropRatio, setCropRatio] = useState(0);
+  const [cropResetVersion, setCropResetVersion] = useState(0);
+  const [maskId, setMaskId] = useState<string | null>(null);
+  const [compare, setCompare] = useState(false);
+  const [clipboard, setClipboard] = useState<EditSettings | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | null>(null);
+  const [toast, setToast] = useState('');
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [inspectorHidden, setInspectorHidden] = useState(false);
+  const [mobileInspector, setMobileInspector] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [publicationScope, setPublicationScope] = useState<'collection' | 'selected'>('collection');
+
+  const filteredPhotos = useMemo(() => filterPhotos(photos, filter), [photos, filter]);
+  const effectiveIds = useMemo(() => { const visibleIds = new Set(filteredPhotos.map(photo => photo.id)); const ids = selectedIds.filter(id => visibleIds.has(id)); return ids.length ? ids : selectedId && visibleIds.has(selectedId) ? [selectedId] : []; }, [filteredPhotos, selectedIds, selectedId]);
+  const selectedPhotos = useMemo(() => photos.filter(photo => effectiveIds.includes(photo.id)), [photos, effectiveIds]);
+  const collectionName = filter.collection === 'all' ? '所有照片' : filter.collection === 'picked' ? '已标记照片' : filter.collection === 'rated' ? '精选照片' : catalog.albums.find(album => album.id === filter.collection)?.name ?? '当前集合';
+  const isPublication = module !== 'develop' && module !== 'library';
+  const notify = useCallback((message: string) => setToast(message), []);
+
+  useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 3800); return () => clearTimeout(timeout); }, [toast]);
+  useEffect(() => { setMaskId(null); setHistogram(null); }, [selectedId]);
+  useEffect(() => {
+    if (ready && selectedId && !filteredPhotos.some(photo => photo.id === selectedId)) {
+      setSelectedId(filteredPhotos[0]?.id ?? null);
+      setSelectedIds(filteredPhotos[0] ? [filteredPhotos[0].id] : []);
+    }
+  }, [filteredPhotos, ready, selectedId, setSelectedId]);
+
+  const handleSelect = (id: string, multiple = false, range = false) => {
+    if (range && selectedId) {
+      const first = filteredPhotos.findIndex(photo => photo.id === selectedId);
+      const last = filteredPhotos.findIndex(photo => photo.id === id);
+      if (first !== -1 && last !== -1) setSelectedIds(filteredPhotos.slice(Math.min(first, last), Math.max(first, last) + 1).map(photo => photo.id));
+    } else if (multiple) {
+      const next = effectiveIds.includes(id) ? effectiveIds.filter(item => item !== id) : [...effectiveIds, id];
+      setSelectedIds(next);
+      setSelectedId(next.includes(id) ? id : next[0] ?? null);
+      return;
+    } else setSelectedIds([id]);
+    setSelectedId(id);
+  };
+  const navigatePhoto = (direction: number) => { if (!filteredPhotos.length) return; const index = filteredPhotos.findIndex(photo => photo.id === selectedId); handleSelect(filteredPhotos[(index + direction + filteredPhotos.length) % filteredPhotos.length].id); };
+  const updateFilter = (patch: Partial<LibraryFilter>) => { const next = { ...filter, ...patch }; setFilter(next); const filtered = filterPhotos(photos, next); const visibleIds = new Set(filtered.map(photo => photo.id)); setSelectedIds(ids => ids.filter(id => visibleIds.has(id))); if (!filtered.some(photo => photo.id === selectedId)) { setSelectedId(filtered[0]?.id ?? null); setSelectedIds(filtered[0] ? [filtered[0].id] : []); } };
+  const updateMetadata = (patch: Partial<PhotoRecord>) => { if (activePhoto) catalog.updatePhoto(activePhoto.id, patch); };
+  const copySettings = () => { if (activePhoto) { setClipboard(structuredClone(activePhoto.edits)); notify('已复制当前照片的调整设置'); } };
+  const pasteSettings = () => { if (clipboard && activePhoto) { catalog.updateEdits(structuredClone(clipboard), '粘贴调整设置'); notify('已应用复制的调整设置'); } };
+  const syncSettings = () => { if (!activePhoto || effectiveIds.length < 2) return; catalog.setPhotos(current => current.map(photo => effectiveIds.includes(photo.id) && photo.id !== activePhoto.id ? applyPhotoEdits(photo, structuredClone(activePhoto.edits), '同步调整设置') : photo)); notify(`已将当前调整同步到 ${effectiveIds.length - 1} 张照片`); };
+  const importFiles = async (files: File[]) => { if (!catalog.canWrite || busy || !files.length) return; await catalog.importFiles(files); setDialog(null); setFilter(INITIAL_FILTER); setSelectedIds([]); setModule('library'); };
+  const handleRender = useCallback((canvas: HTMLCanvasElement) => { const sample = document.createElement('canvas'); sample.width = 256; sample.height = Math.max(1, Math.round(canvas.height / canvas.width * 256)); const context = sample.getContext('2d', { willReadFrequently: true }); if (!context) return; context.drawImage(canvas, 0, 0, sample.width, sample.height); setHistogram(computeHistogram(context.getImageData(0, 0, sample.width, sample.height).data)); }, []);
+  const autoEdit = async () => { if (!activePhoto) return; const photo = activePhoto; try { const image = await loadImage(photo.url); const canvas = renderPhoto(image, photo.edits, { maxDimension: 400, before: true }); const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data; const suggestion = suggestAutoEdits(data); catalog.setPhotos(current => current.map(item => item.id === photo.id ? applyPhotoEdits(item, suggestion, '自动调整') : item)); notify(`已自动调整「${photo.name}」`); } catch { catalog.setError('自动调整失败，请重新导入照片后重试。'); } };
+
+  useEffect(() => {
+    if (!activePhoto) { setHistogram(null); return; }
+    if (module === 'develop') return;
+    let cancelled = false;
+    void loadImage(activePhoto.url).then(image => {
+      if (!cancelled) handleRender(renderPhoto(image, activePhoto.edits, { maxDimension: 300 }));
+    }).catch(() => { if (!cancelled) setHistogram(null); });
+    return () => { cancelled = true; };
+  }, [activePhoto?.url, activePhoto?.edits, module, handleRender]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.closest('input, textarea, select, [contenteditable="true"]') || dialog || document.querySelector('dialog[open]') || !ready) return;
+      const command = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (command && key === 'z') { event.preventDefault(); if (event.shiftKey) catalog.redo(); else catalog.undo(); }
+      else if (command && key === 'c') { event.preventDefault(); copySettings(); }
+      else if (command && key === 'v') { event.preventDefault(); pasteSettings(); }
+      else if (command && key === 'a') { event.preventDefault(); setSelectedIds(filteredPhotos.map(photo => photo.id)); }
+      else if (!command && key === 'g') setModule('library');
+      else if (!command && key === 'd') setModule('develop');
+      else if (!command && key === 'r') { setModule('develop'); setTool('crop'); }
+      else if (!command && (key === 'y' || key === '\\')) setCompare(value => !value);
+      else if (module === 'library' || module === 'develop') {
+        if (key === 'arrowright') { event.preventDefault(); navigatePhoto(1); }
+        else if (key === 'arrowleft') { event.preventDefault(); navigatePhoto(-1); }
+        else if (/^[0-5]$/.test(key)) updateMetadata({ rating: Number(key) });
+        else if (key === 'p') updateMetadata({ flag: 'picked' });
+        else if (key === 'x') updateMetadata({ flag: 'rejected' });
+        else if (key === 'u') updateMetadata({ flag: 'none' });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const dragOver = (event: DragEvent<HTMLDivElement>) => { if (event.dataTransfer.types.includes('Files') && catalog.canWrite && !dialog) { event.preventDefault(); setDragging(true); } };
+
+  return <div className={`app-shell ${mobileInspector ? 'mobile-inspector-open' : ''}`} onDragOver={dragOver} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={(event) => { if (!dialog) { event.preventDefault(); setDragging(false); void importFiles(Array.from(event.dataTransfer.files)); } }}>
+    <header className="app-header"><div className="brand"><div className="brand-mark">Cr</div><div><strong>CLASSIC</strong><span>WEB DARKROOM</span></div></div><nav className="module-navigation" aria-label="工作模块">{MODULES.map(item => <button key={item.id} className={module === item.id ? 'active' : ''} aria-current={module === item.id ? 'page' : undefined} onClick={() => setModule(item.id)}>{item.name}</button>)}</nav><div className="header-actions"><button className="icon-button" aria-label="使用帮助" title="帮助与快捷键" onClick={() => setDialog('help')}><HelpCircle size={17} /></button><button className="button header-export" onClick={() => setDialog('export')} disabled={!selectedPhotos.length}><Download size={14} /><span>导出</span><ChevronDown size={11} /></button></div></header>
+    <div className="catalog-bar"><div className="toolbar-group"><button className={`icon-button ${sidebarHidden ? '' : 'active'}`} title="显示或隐藏左侧面板" aria-label="切换左侧面板" onClick={() => setSidebarHidden(value => !value)}><PanelLeftClose size={14} /></button><span className="catalog-dot" /><span>我的照片目录</span><span className="muted catalog-bar-path">/ {collectionName}</span></div><div className="toolbar-group">{isPublication && <select className="publication-source" aria-label="出版照片来源" value={publicationScope} onChange={(event) => setPublicationScope(event.target.value as typeof publicationScope)}><option value="collection">当前集合 · {filteredPhotos.length} 张</option><option value="selected">已选照片 · {selectedPhotos.length} 张</option></select>}<span className={`save-status ${catalog.saveState}`} role="status">{busy || catalog.saveState === 'saving' ? <LoaderCircle size={11} className="spin" /> : catalog.saveState === 'error' ? <AlertCircle size={11} /> : <Check size={11} />}{!ready ? '正在打开目录' : busy ? '正在导入' : catalog.saveState === 'saving' ? '正在保存' : catalog.saveState === 'error' ? '保存失败' : '已保存到本地'}</span><button className="icon-button desktop-panel-toggle" aria-label="切换右侧面板" title="显示或隐藏调整面板" onClick={() => setInspectorHidden(value => !value)}><PanelRightClose size={14} /></button><button className="icon-button mobile-panel-toggle" aria-label="打开调整面板" onClick={() => setMobileInspector(value => !value)}><PanelRightClose size={17} /></button></div></div>
+    {catalog.error && <div className="error-banner" role="alert"><AlertCircle size={15} /><span>{catalog.error}</span><button className="icon-button" aria-label="关闭提示" onClick={() => catalog.setError(null)}><X size={14} /></button></div>}
+    <div className={`workspace ${sidebarHidden ? 'sidebar-hidden' : ''} ${inspectorHidden && !isPublication ? 'inspector-hidden' : ''}`}>
+      <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={(preset) => { catalog.updateEdits(preset.settings, `预设：${preset.name}`); setModule('develop'); setTool('adjust'); notify(`已应用「${preset.name}」`); }} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0} />
+      {module === 'library' ? <LibraryWorkspace
+        photos={filteredPhotos} selectedIds={effectiveIds} activeId={selectedId}
+        onSelect={handleSelect} onOpen={(id) => { handleSelect(id); setModule('develop'); }}
+        filter={filter} onFilter={updateFilter} onMetadata={catalog.updatePhoto}
+        onImport={() => { if (catalog.canWrite) setDialog('import'); }}
+        onSelectAll={() => setSelectedIds(filteredPhotos.map(photo => photo.id))}
+        onClearFilter={() => updateFilter(INITIAL_FILTER)}
+      /> : module === 'develop' ? <DevelopWorkspace
+        photo={activePhoto} compare={compare} onCompare={() => setCompare(value => !value)}
+        tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
+        onEdit={catalog.updateEdits} onMetadata={updateMetadata} onRender={handleRender}
+        onGrid={() => setModule('library')} onImport={() => { if (catalog.canWrite) setDialog('import'); }}
+        onUndo={catalog.undo} onRedo={catalog.redo} onToolDone={() => setTool('adjust')}
+      /> : <PublicationWorkspace
+        key={module} photos={publicationScope === 'selected' ? selectedPhotos : filteredPhotos}
+        module={module} onNotify={notify} onError={catalog.setError}
+      />}
+      {!isPublication && <Inspector
+        photo={activePhoto} histogram={histogram} tool={tool}
+        onTool={(value) => { setTool(value); setModule('develop'); }}
+        onEdit={catalog.updateEdits} onMetadata={updateMetadata} onAuto={() => void autoEdit()}
+        onReset={() => { setCropResetVersion(value => value + 1); catalog.resetEdits(); }}
+        onCopy={copySettings} onPaste={pasteSettings} hasCopied={!!clipboard}
+        maskId={maskId} onMask={setMaskId} cropRatio={cropRatio} onCropRatio={setCropRatio}
+        onCropReset={() => setCropResetVersion(value => value + 1)} library={module === 'library'}
+      />}
+    </div>
+    <Filmstrip photos={filteredPhotos} activeId={selectedId} selectedIds={effectiveIds} collectionName={collectionName} onSelect={handleSelect} onPrevious={() => navigatePhoto(-1)} onNext={() => navigatePhoto(1)} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onSync={syncSettings} onDelete={() => { if (catalog.canWrite) setDialog('delete'); }} onAddToAlbum={() => { if (catalog.canWrite) setDialog('album'); }} />
+    <div className="app-statusbar"><span>CLASSIC <span className="muted">/ WEB 暗房</span></span><span className="status-privacy">照片在本地 · 创作由你掌控</span><span>{photos.length} 张照片<span className="muted"> · sRGB</span></span></div>
+    {dialog === 'import' && <ImportDialog busy={busy} onClose={() => setDialog(null)} onFiles={(files) => void importFiles(files)} />}
+    {dialog === 'export' && <ExportDialog selected={selectedPhotos} allPhotos={filteredPhotos} onClose={() => setDialog(null)} onDone={notify} />}
+    {dialog === 'album' && <AlbumDialog albums={catalog.albums} count={effectiveIds.length} onClose={() => setDialog(null)} onCreate={(name, include) => { const album = catalog.createAlbum(name); if (!album) return; if (include) catalog.addToAlbum(effectiveIds, album.id); setDialog(null); notify(`已创建收藏夹「${album.name}」`); }} onAdd={(id) => { catalog.addToAlbum(effectiveIds, id); setDialog(null); notify('已添加到收藏夹'); }} />}
+    {dialog === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
+    {dialog === 'delete' && <Modal title="从目录中移除照片" onClose={() => setDialog(null)}><div className="modal-body"><p>将从浏览器目录中移除所选的 {effectiveIds.length} 张照片及其编辑记录。</p><p className="muted">你设备上的源文件不会被删除。尚未导出的调整将在移除后丢失。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { void catalog.removePhotos(effectiveIds).then((removed) => { if (!removed) return; setSelectedIds([]); setDialog(null); notify('已从目录中移除照片'); }); }}>移除 {effectiveIds.length} 张照片</button></footer></Modal>}
+    {toast && <div className="toast" role="status"><Check size={15} />{toast}</div>}
+    {dragging && <div className="drop-overlay"><ImagePlus size={44} /><h2>松开以导入照片</h2><p>原图将安全保存在当前浏览器</p></div>}
+    {!ready && <div className="loading-overlay"><LoaderCircle size={26} className="spin" /><span>正在打开你的暗房…</span></div>}
+  </div>;
+}

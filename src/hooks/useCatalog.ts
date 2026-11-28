@@ -1,0 +1,290 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
+import type { Album, EditSettings, Photo, PhotoRecord } from '../types';
+import { applyPhotoEdits, createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
+import { defaultEdits } from '../lib/defaults';
+import { loadCatalog, saveCatalogChanges } from '../lib/storage';
+
+type SaveState = 'saved' | 'saving' | 'error';
+const SAVE_ERROR_MESSAGE = '本地保存失败，可能是浏览器存储空间不足。当前会话中的修改仍保留，请及时导出照片。';
+
+function friendlyImportError(name: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : '';
+  if (/RAW, TIFF and HEIC/.test(message)) return `${name}：暂不支持 RAW、TIFF 或 HEIC，请先转为 JPEG、PNG 或 WebP。`;
+  if (/150 MB/.test(message)) return `${name}：文件超过 150 MB。`;
+  if (/empty/.test(message)) return `${name}：文件为空。`;
+  if (/secure browser/.test(message)) return `${name}：请使用 localhost 或 HTTPS 访问后导入。`;
+  return `${name}：无法读取该照片，请使用有效的 JPEG、PNG、WebP 或 GIF 文件。`;
+}
+
+export function useCatalog() {
+  const [photos, setPhotosState] = useState<Photo[]>([]);
+  const [albums, setAlbumsState] = useState<Album[]>([]);
+  const [selectedId, setSelectedIdState] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [canWrite, setCanWrite] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>('saved');
+  const photosRef = useRef<Photo[]>([]);
+  const albumsRef = useRef<Album[]>([]);
+  const selectedRef = useRef<string | null>(null);
+  const mounted = useRef(false);
+  const catalogLoaded = useRef(false);
+  const lifecycle = useRef(0);
+  const dirtyPhotos = useRef(new Map<string, Photo>());
+  const deletedPhotos = useRef(new Set<string>());
+  const dirtyAlbums = useRef<Album[] | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeWrite = useRef<Promise<boolean> | null>(null);
+  const importQueue = useRef<Promise<void>>(Promise.resolve());
+  const flushRef = useRef<() => Promise<boolean>>(async () => true);
+
+  const ensureWritable = useCallback(() => {
+    if (!mounted.current) return false;
+    if (catalogLoaded.current) return true;
+    setError('本地照片目录尚未成功载入，暂时无法修改。请等待载入完成或刷新后重试。');
+    return false;
+  }, []);
+
+  const scheduleSave = useCallback(() => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    if (mounted.current) setSaveState('saving');
+    saveTimer.current = setTimeout(() => { void flushRef.current(); }, 350);
+  }, []);
+
+  const flushPending = useCallback(async () => {
+    if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
+    // 显式等待现有事务，调用方的 await 必须涵盖自己的导入或删除。
+    if (activeWrite.current) {
+      const succeeded = await activeWrite.current;
+      return succeeded ? flushRef.current() : false;
+    }
+    if (!catalogLoaded.current) return false;
+    if (!dirtyPhotos.current.size && !deletedPhotos.current.size && dirtyAlbums.current === null) return true;
+    const upserts = [...dirtyPhotos.current.values()];
+    const deleteIds = [...deletedPhotos.current];
+    const albumsToSave = dirtyAlbums.current;
+    dirtyPhotos.current.clear();
+    deletedPhotos.current.clear();
+    dirtyAlbums.current = null;
+    const operation = (async () => {
+      try {
+        await saveCatalogChanges({ upserts, deleteIds, ...(albumsToSave !== null ? { albums: albumsToSave } : {}) });
+        return true;
+      } catch {
+        const current = new Map(photosRef.current.map((photo) => [photo.id, photo]));
+        for (const photo of upserts) {
+          const latest = current.get(photo.id);
+          if (latest && !deletedPhotos.current.has(photo.id)) dirtyPhotos.current.set(photo.id, latest);
+        }
+        for (const id of deleteIds) if (!current.has(id)) deletedPhotos.current.add(id);
+        if (albumsToSave !== null && dirtyAlbums.current === null) dirtyAlbums.current = albumsRef.current;
+        if (mounted.current) {
+          setSaveState('error');
+          setError(SAVE_ERROR_MESSAGE);
+        }
+        return false;
+      }
+    })();
+    activeWrite.current = operation;
+    const succeeded = await operation;
+    if (activeWrite.current === operation) activeWrite.current = null;
+    if (!succeeded) return false;
+    if (dirtyPhotos.current.size || deletedPhotos.current.size || dirtyAlbums.current !== null) return flushRef.current();
+    if (mounted.current) {
+      setSaveState('saved');
+      setError((message) => message === SAVE_ERROR_MESSAGE ? null : message);
+    }
+    return true;
+  }, []);
+  flushRef.current = flushPending;
+
+  const setSelectedId: Dispatch<SetStateAction<string | null>> = useCallback((value) => {
+    const next = typeof value === 'function' ? value(selectedRef.current) : value;
+    selectedRef.current = next;
+    setSelectedIdState(next);
+  }, []);
+
+  const setPhotos: Dispatch<SetStateAction<Photo[]>> = useCallback((value) => {
+    if (!ensureWritable()) return;
+    const previous = photosRef.current;
+    const next = typeof value === 'function' ? value(previous) : value;
+    if (next === previous || (next.length === previous.length && next.every((photo, index) => photo === previous[index]))) return;
+    const previousById = new Map(previous.map((photo) => [photo.id, photo]));
+    const nextIds = new Set(next.map((photo) => photo.id));
+    for (const photo of next) {
+      if (previousById.get(photo.id) !== photo) dirtyPhotos.current.set(photo.id, photo);
+      deletedPhotos.current.delete(photo.id);
+    }
+    for (const photo of previous) {
+      if (!nextIds.has(photo.id)) {
+        dirtyPhotos.current.delete(photo.id);
+        deletedPhotos.current.add(photo.id);
+        releasePhoto(photo);
+      }
+    }
+    photosRef.current = next;
+    setPhotosState(next);
+    if (!next.some((photo) => photo.id === selectedRef.current)) setSelectedId(next[0]?.id ?? null);
+    if (dirtyPhotos.current.size || deletedPhotos.current.size) scheduleSave();
+  }, [ensureWritable, scheduleSave, setSelectedId]);
+
+  const setAlbums: Dispatch<SetStateAction<Album[]>> = useCallback((value) => {
+    if (!ensureWritable()) return;
+    const next = typeof value === 'function' ? value(albumsRef.current) : value;
+    if (next === albumsRef.current) return;
+    albumsRef.current = next;
+    setAlbumsState(next);
+    dirtyAlbums.current = next;
+    scheduleSave();
+  }, [ensureWritable, scheduleSave]);
+
+  useEffect(() => {
+    mounted.current = true;
+    catalogLoaded.current = false;
+    lifecycle.current++;
+    setCanWrite(false);
+    let cancelled = false;
+    void loadCatalog().then((catalog) => {
+      if (cancelled) { catalog.photos.forEach(releasePhoto); return; }
+      photosRef.current = catalog.photos;
+      albumsRef.current = catalog.albums;
+      catalogLoaded.current = true;
+      setPhotosState(catalog.photos);
+      setAlbumsState(catalog.albums);
+      setSelectedId(catalog.photos[0]?.id ?? null);
+      setCanWrite(true);
+      setReady(true);
+    }).catch(() => {
+      if (cancelled) return;
+      setError('无法打开本地照片目录。请检查浏览器是否允许本站使用本地存储。');
+      setSaveState('error');
+      setReady(true);
+    });
+    const flushOnHide = () => { if (document.visibilityState === 'hidden') void flushPending(); };
+    const flushOnExit = () => { void flushPending(); };
+    document.addEventListener('visibilitychange', flushOnHide);
+    window.addEventListener('pagehide', flushOnExit);
+    return () => {
+      cancelled = true;
+      mounted.current = false;
+      lifecycle.current++;
+      document.removeEventListener('visibilitychange', flushOnHide);
+      window.removeEventListener('pagehide', flushOnExit);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      void flushPending();
+      photosRef.current.forEach(releasePhoto);
+    };
+  }, [flushPending, setSelectedId]);
+
+  const updatePhoto = useCallback((id: string, patch: Partial<PhotoRecord>) => {
+    const normalized = normalizePhotoPatch(patch);
+    setPhotos((current) => current.map((photo) => photo.id === id ? { ...photo, ...normalized, id: photo.id, url: photo.url } : photo));
+  }, [setPhotos]);
+
+  const updateEdits = useCallback((patch: Partial<EditSettings>, label: string) => {
+    const id = selectedRef.current;
+    setPhotos((current) => current.map((photo) => photo.id === id ? applyPhotoEdits(photo, patch, label) : photo));
+  }, [setPhotos]);
+
+  const restoreHistory = useCallback((index: number) => {
+    const id = selectedRef.current;
+    setPhotos((current) => current.map((photo) => photo.id === id ? restorePhotoHistory(photo, index) : photo));
+  }, [setPhotos]);
+
+  const undo = useCallback(() => {
+    const photo = photosRef.current.find((item) => item.id === selectedRef.current);
+    if (photo) restoreHistory(photo.historyIndex - 1);
+  }, [restoreHistory]);
+
+  const redo = useCallback(() => {
+    const photo = photosRef.current.find((item) => item.id === selectedRef.current);
+    if (photo) restoreHistory(photo.historyIndex + 1);
+  }, [restoreHistory]);
+
+  const resetEdits = useCallback(() => { updateEdits(defaultEdits(), '重置调整'); }, [updateEdits]);
+
+  const importFiles = useCallback((files: File[]): Promise<void> => {
+    const startedInLifecycle = lifecycle.current;
+    const cancelled = () => !mounted.current || lifecycle.current !== startedInLifecycle;
+    const importBatch = async () => {
+      if (!files.length || cancelled() || !ensureWritable()) return;
+      if (mounted.current) { setBusy(true); setError(null); }
+      const failures: string[] = [];
+      const imported: Photo[] = [];
+      const existing = new Set(photosRef.current.map((photo) => photo.id));
+      let duplicateCount = 0;
+      let gifCount = 0;
+      try {
+        for (const file of files) {
+          if (cancelled()) { imported.forEach(releasePhoto); return; }
+          try {
+            const photo = await importPhotoFile(file);
+            if (cancelled()) { releasePhoto(photo); imported.forEach(releasePhoto); return; }
+            if (existing.has(photo.id)) { releasePhoto(photo); duplicateCount++; continue; }
+            existing.add(photo.id);
+            imported.push(photo);
+            if (photo.mime === 'image/gif') gifCount++;
+          } catch (cause) { failures.push(friendlyImportError(file.name, cause)); }
+        }
+        if (imported.length) {
+          setPhotos((current) => [...current, ...imported]);
+          setSelectedId(imported[0].id);
+          await flushPending();
+        }
+        const notes = [...failures];
+        if (duplicateCount) notes.push(`已跳过 ${duplicateCount} 张内容相同的重复照片。`);
+        if (gifCount) notes.push(`${gifCount} 张 GIF 将按静态画面处理，导出不保留动画。`);
+        if (notes.length && mounted.current) setError(notes.join('\n'));
+      } finally { if (mounted.current) setBusy(false); }
+    };
+    importQueue.current = importQueue.current.then(importBatch, importBatch);
+    return importQueue.current;
+  }, [ensureWritable, flushPending, setPhotos, setSelectedId]);
+
+  const removePhotos = useCallback(async (ids: string[]) => {
+    if (!ensureWritable()) return false;
+    const removed = new Set(ids);
+    const beforeRemoval = photosRef.current;
+    const previousSelection = selectedRef.current;
+    setPhotos((current) => current.filter((photo) => !removed.has(photo.id)));
+    const saved = await flushPending();
+    if (!saved && mounted.current) {
+      // 删除未落盘时恢复会话中的照片，避免用户只能刷新才能找回它们。
+      const currentById = new Map(photosRef.current.map((photo) => [photo.id, photo]));
+      const restored = beforeRemoval.flatMap((photo) => {
+        const current = currentById.get(photo.id);
+        if (current) { currentById.delete(photo.id); return [current]; }
+        return removed.has(photo.id) ? [hydratePhoto(photo)] : [];
+      });
+      setPhotos([...restored, ...currentById.values()]);
+      if (previousSelection && restored.some((photo) => photo.id === previousSelection)) setSelectedId(previousSelection);
+    }
+    return saved;
+  }, [ensureWritable, flushPending, setPhotos, setSelectedId]);
+
+  const createAlbum = useCallback((name: string): Album | null => {
+    if (!ensureWritable()) return null;
+    const trimmed = name.trim() || '未命名收藏夹';
+    const existing = albumsRef.current.find((album) => album.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase());
+    if (existing) return existing;
+    const album: Album = { id: createId('album'), name: trimmed, createdAt: Date.now() };
+    setAlbums((current) => [...current, album]);
+    return album;
+  }, [ensureWritable, setAlbums]);
+
+  const addToAlbum = useCallback((ids: string[], albumId: string) => {
+    if (!albumsRef.current.some((album) => album.id === albumId)) return;
+    const included = new Set(ids);
+    setPhotos((current) => current.map((photo) => included.has(photo.id) && !photo.albumIds.includes(albumId) ? { ...photo, albumIds: [...photo.albumIds, albumId] } : photo));
+  }, [setPhotos]);
+
+  return {
+    photos, setPhotos, albums, setAlbums, selectedId, setSelectedId,
+    activePhoto: photos.find((photo) => photo.id === selectedId) ?? null,
+    ready, canWrite, busy, error, setError, saveState,
+    importFiles, updatePhoto, updateEdits, undo, redo, restoreHistory, resetEdits,
+    removePhotos, createAlbum, addToAlbum,
+  };
+}

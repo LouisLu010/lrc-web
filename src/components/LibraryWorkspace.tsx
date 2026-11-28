@@ -1,0 +1,37 @@
+import { Flag, Search, SlidersHorizontal, ImagePlus, Check, X } from 'lucide-react';
+import type { Photo, PhotoRecord } from '../types';
+import type { LibraryFilter } from '../lib/library';
+import { Rating } from './Controls';
+import { PhotoCanvas } from './PhotoCanvas';
+import { COLOR_LABELS } from './Inspector';
+
+interface Props {
+  photos: Photo[];
+  selectedIds: string[];
+  activeId: string | null;
+  onSelect: (id: string, multiple: boolean, range: boolean) => void;
+  onOpen: (id: string) => void;
+  filter: LibraryFilter;
+  onFilter: (patch: Partial<LibraryFilter>) => void;
+  onMetadata: (id: string, patch: Partial<PhotoRecord>) => void;
+  onImport: () => void;
+  onSelectAll: () => void;
+  onClearFilter: () => void;
+}
+
+export function LibraryWorkspace({ photos, selectedIds, activeId, onSelect, onOpen, filter, onFilter, onMetadata, onImport, onSelectAll, onClearFilter }: Props) {
+  return <main className="library-workspace">
+    <div className="workspace-heading"><div className="breadcrumb"><span>图库</span><span>/</span><strong>{photos.length} 张照片</strong></div><button className="text-button" onClick={onSelectAll}>全选</button></div>
+    <div className="library-filter"><label className="search-input"><Search size={14} /><input aria-label="搜索照片" placeholder="搜索文件名、关键字、相机…" value={filter.query} onChange={(event) => onFilter({ query: event.target.value })} />{filter.query && <button className="icon-button" aria-label="清空搜索" onClick={() => onFilter({ query: '' })}><X size={13} /></button>}</label><select aria-label="照片排序" value={filter.sort} onChange={(event) => onFilter({ sort: event.target.value as LibraryFilter['sort'] })}><option value="imported">导入顺序</option><option value="name">文件名称</option><option value="rating">星级优先</option></select></div>
+    <div className="attribute-filter"><SlidersHorizontal size={12} /><span>属性</span><select aria-label="评级筛选" value={filter.minRating} onChange={(event) => onFilter({ minRating: Number(event.target.value) })}><option value={0}>所有评级</option>{[1, 2, 3, 4, 5].map(star => <option key={star} value={star}>{star} 星及以上</option>)}</select><select aria-label="标记筛选" value={filter.flag} onChange={(event) => onFilter({ flag: event.target.value as LibraryFilter['flag'] })}><option value="all">所有标记</option><option value="picked">留用照片</option><option value="rejected">排除照片</option><option value="none">未标记</option></select><select aria-label="颜色筛选" value={filter.color} onChange={(event) => onFilter({ color: event.target.value as LibraryFilter['color'] })}><option value="all">所有颜色</option>{COLOR_LABELS.map(label => <option key={label.value} value={label.value}>{label.name}</option>)}</select></div>
+    <div className="photo-grid" role="list" aria-label="照片图库">
+      {photos.map((photo, index) => <article className={`photo-card ${selectedIds.includes(photo.id) ? 'selected' : ''} ${activeId === photo.id ? 'current' : ''}`} key={photo.id} role="listitem" style={photo.color !== 'none' ? { borderBottomColor: COLOR_LABELS.find(label => label.value === photo.color)?.color } : undefined}>
+        <div className="photo-card-heading"><span>{String(index + 1).padStart(2, '0')}</span><button className={`selection-check ${selectedIds.includes(photo.id) ? 'checked' : ''}`} aria-label={`选择 ${photo.name}`} onClick={() => onSelect(photo.id, true, false)}>{selectedIds.includes(photo.id) && <Check size={10} />}</button></div>
+        <button className="photo-card-image" aria-label={`查看 ${photo.name}`} onClick={(event) => onSelect(photo.id, event.metaKey || event.ctrlKey, event.shiftKey)} onDoubleClick={() => onOpen(photo.id)} onKeyDown={(event) => { if (event.key === 'Enter') onOpen(photo.id); }}><PhotoCanvas photo={photo} maxDimension={400} /></button>
+        <div className="photo-card-details"><span title={photo.name}>{photo.name}</span><div><Rating value={photo.rating} onChange={(rating) => onMetadata(photo.id, { rating })} small /><button className={`icon-button ${photo.flag === 'picked' ? 'active' : ''}`} aria-label={`标记 ${photo.name}`} onClick={() => onMetadata(photo.id, { flag: photo.flag === 'picked' ? 'none' : 'picked' })}><Flag size={11} fill={photo.flag === 'picked' ? 'currentColor' : 'none'} /></button></div></div>
+      </article>)}
+      {!photos.length && <div className="empty-workspace"><ImagePlus size={38} strokeWidth={1} /><h2>这里还没有照片</h2><p>导入照片，或清除筛选条件。</p><div className="button-row"><button className="button primary" onClick={onImport}>导入照片</button><button className="button" onClick={onClearFilter}>清除筛选</button></div></div>}
+    </div>
+    <div className="library-footer"><span>已选择 {selectedIds.filter(id => photos.some(photo => photo.id === id)).length} 张</span><span>双击照片进入修改 · ⌘ / Ctrl 多选</span></div>
+  </main>;
+}
