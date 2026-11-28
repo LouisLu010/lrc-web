@@ -123,4 +123,3 @@
   .publication-print-grid figcaption { flex-shrink: 0; width: 100%; font-size: 7pt; text-align: center; margin-top: 2mm; color: #666; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .publication-print-page > footer { display: flex; justify-content: space-between; margin-top: 5mm; color: #888; font-size: 7pt; }
 }
-

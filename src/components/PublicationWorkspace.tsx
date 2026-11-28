@@ -285,4 +285,3 @@ export function PublicationWorkspace({ photos, module, onNotify, onError }: Prop
     </dialog>
   </div>;
 }
-

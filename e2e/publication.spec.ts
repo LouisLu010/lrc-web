@@ -172,4 +172,3 @@ test('手机上所有发布模块没有横向溢出，设置可滚动到达', as
     await page.screenshot({ path: `${screenshotDirectory}/publication-mobile-${name === 'Web' ? 'web' : name === '画册' ? 'book' : name === '打印' ? 'print' : 'slideshow'}.png` });
   }
 });
-
