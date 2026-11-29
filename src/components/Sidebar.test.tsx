@@ -21,7 +21,7 @@ let root: Root;
 let container: HTMLDivElement;
 let props: Props;
 const mutations = {
-  onCollection: vi.fn(), onAlbum: vi.fn(), onPreset: vi.fn(), onHistory: vi.fn(), onImport: vi.fn(), onExport: vi.fn(),
+  onCollection: vi.fn(), onAlbum: vi.fn(), onPreset: vi.fn(), onHistory: vi.fn(), onSetHistoryAsBefore: vi.fn(() => true), onImport: vi.fn(), onExport: vi.fn(),
   onCreateCopy: vi.fn(), onCreateSnapshot: vi.fn(() => true), onRestoreSnapshot: vi.fn(() => true), onDeleteSnapshot: vi.fn(),
   onRenameSnapshot: vi.fn(() => true), onUpdateSnapshot: vi.fn(() => true), onSetSnapshotAsBefore: vi.fn(() => true), onResetBeforeSettings: vi.fn(() => true),
   onSavePreset: vi.fn(() => true), onDeletePreset: vi.fn(() => true), onImportPresets: vi.fn(() => true),
@@ -133,5 +133,28 @@ describe('Navigator snapshot previews', () => {
     await mount(); const target = button('将快照 Warm 用作修改前比较');
     await pointer(target, 'pointerover', 'touch'); await pointer(target, 'pointerdown', 'touch'); await focus(target); expectCurrent(); expectNoWrites();
     await click('将快照 Warm 用作修改前比较'); expect(mutations.onSetSnapshotAsBefore).toHaveBeenCalledExactlyOnceWith('a', 'warm'); expectCurrent();
+  });
+});
+
+describe('History Before actions', () => {
+  it('keeps history restore on its original button and sends stable IDs through a separate action', async () => {
+    const photo = makePhoto(); photo.history = [photo.history[0], { id: 'edit', label: 'Exposure', timestamp: 20, settings: { ...defaultEdits(), exposure: 2 } }]; photo.historyIndex = 0;
+    await render({ photo }); await click('历史记录');
+    const entries = [...container.querySelectorAll('.history-entry')]; expect(entries).toHaveLength(2);
+    expect(entries[0].querySelector('.history-row')!.tagName).toBe('BUTTON'); expect(entries[0].querySelectorAll('button')).toHaveLength(2);
+    expect(entries[0].querySelector('button button')).toBeNull();
+    await click('将历史步骤 Exposure 用作修改前比较');
+    expect(mutations.onSetHistoryAsBefore).toHaveBeenCalledExactlyOnceWith('a', 'edit'); expect(mutations.onHistory).not.toHaveBeenCalled();
+    await act(async () => (entries[0].querySelector('.history-row') as HTMLButtonElement).click()); expect(mutations.onHistory).toHaveBeenCalledExactlyOnceWith(1);
+    const updated = { ...photo, history: [{ id: 'branch', label: 'Branch', timestamp: 30, settings: defaultEdits() }, photo.history[1]] };
+    await render({ photo: updated }); await click('将历史步骤 Exposure 用作修改前比较'); expect(mutations.onSetHistoryAsBefore).toHaveBeenLastCalledWith('a', 'edit');
+  });
+
+  it('disables only the new baseline write action in a read-only catalog', async () => {
+    await render({ canWrite: false }); await click('历史记录');
+    const target = container.querySelector<HTMLButtonElement>('.history-before-button')!; expect(target.disabled).toBe(true);
+    await act(async () => target.click()); expect(mutations.onSetHistoryAsBefore).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLButtonElement>('.history-row')!.disabled).toBe(false);
+    await render({ photo: null }); expect(container.querySelector('.history-entry')).toBeNull();
   });
 });

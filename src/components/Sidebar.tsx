@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookImage, ChevronRight, Folder, FolderOpen, Grid2X2, Flag, Star, Plus, History, Check, Sparkles } from 'lucide-react';
+import { ArrowLeftToLine, BookImage, ChevronRight, Folder, FolderOpen, Grid2X2, Flag, Star, Plus, History, Check, Sparkles } from 'lucide-react';
 import type { Album, Photo, Preset } from '../types';
 import { PRESETS } from '../lib/defaults';
 import { Panel } from './Controls';
@@ -17,6 +17,7 @@ interface Props {
   onAlbum: () => void;
   onPreset: (preset: Preset) => void;
   onHistory: (index: number) => void;
+  onSetHistoryAsBefore: (photoId: string, historyId: string) => boolean;
   onImport: () => void;
   onExport: () => void;
   canExport: boolean;
@@ -39,7 +40,7 @@ interface Props {
   onDeleteSmartCollection: (id: string) => void;
 }
 
-export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, onSetSnapshotAsBefore, onResetBeforeSettings, previewEnabled, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
+export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onSetHistoryAsBefore, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, onSetSnapshotAsBefore, onResetBeforeSettings, previewEnabled, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
   const [preview, setPreview] = useState<{ photoId: string; snapshotId: string } | null>(null);
   const previewSnapshot = previewEnabled && preview?.photoId === photo?.id ? photo?.snapshots?.find(snapshot => snapshot.id === preview?.snapshotId) : undefined;
   const onPreviewSnapshot = useCallback((photoId: string, snapshotId: string | null) => {
@@ -70,7 +71,7 @@ export function Sidebar({ photos, photo, albums, collection, onCollection, onAlb
       <UserPresetsPanel presets={presets} photo={photo} onApply={onPreset} onSave={onSavePreset} onDelete={onDeletePreset} onImport={onImportPresets} canWrite={canWrite} />
       <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} onRenameSnapshot={onRenameSnapshot} onUpdateSnapshot={onUpdateSnapshot} onSetSnapshotAsBefore={onSetSnapshotAsBefore} onResetBeforeSettings={onResetBeforeSettings} onPreviewSnapshot={onPreviewSnapshot} canWrite={canWrite} />
       <Panel title="历史记录" defaultOpen={false} action={<History size={13} className="muted" />}>
-        {photo ? photo.history.map((entry, index) => <button key={entry.id} className={`history-row ${photo.historyIndex === index ? 'active' : ''} ${index > photo.historyIndex ? 'future' : ''}`} onClick={() => onHistory(index)}><span>{photo.historyIndex === index ? <Check size={12} /> : <span className="history-dot" />}</span><span>{entry.label}</span><small>{new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</small></button>).reverse() : <p className="panel-note">调整历史会显示在这里。</p>}
+        {photo ? photo.history.map((entry, index) => <div key={entry.id} className="history-entry" data-history-id={entry.id}><button className={`history-row ${photo.historyIndex === index ? 'active' : ''} ${index > photo.historyIndex ? 'future' : ''}`} onClick={() => onHistory(index)}><span>{photo.historyIndex === index ? <Check size={12} /> : <span className="history-dot" />}</span><span>{entry.label}</span><small>{new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</small></button><button className="icon-button history-before-button" aria-label={`将历史步骤 ${entry.label} 用作修改前比较`} title="用作修改前比较" disabled={!canWrite} onClick={() => { if (canWrite) onSetHistoryAsBefore(photo.id, entry.id); }}><ArrowLeftToLine size={12} /></button></div>).reverse() : <p className="panel-note">调整历史会显示在这里。</p>}
       </Panel>
     </div>
     <div className="sidebar-footer"><button className="button" onClick={onImport}>导入照片…</button><button className="button" onClick={onExport} disabled={!canExport}>导出…</button></div>

@@ -377,6 +377,136 @@ describe('snapshot name and settings maintenance', () => {
     return { originalId: original.id, copyId: copy.id, snapshotId: original.snapshots![0].id };
   }
 
+  it.each(['after', 'history'] as const)('copies %s to Before for the explicit photo and persists only its baseline', async source => {
+    const { originalId, copyId } = await mountVersions();
+    await act(async () => { current.setSelectedId(copyId); });
+    const before = current.photos; const entry = before[0].history[0];
+    const expected = source === 'after' ? before[0].edits : entry.settings;
+    await act(async () => {
+      expect(source === 'after' ? current.copyAfterToBefore(originalId) : current.setHistoryAsBefore(originalId, entry.id)).toBe(true);
+      await current.backupCatalog();
+    });
+    const updated = current.photos[0];
+    expect(updated.beforeSettings).toEqual(expected); expect(updated.beforeSettings).not.toBe(expected);
+    for (const key of ['edits', 'history', 'historyIndex', 'snapshots', 'blob', 'previewBlob', 'metadata', 'url'] as const) expect(updated[key]).toBe(before[0][key]);
+    expect(current.photos[1]).toBe(before[1]); expect(current.photos[1].beforeSettings).toBeUndefined(); expect(current.selectedId).toBe(copyId);
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)![0]).toMatchObject({ upserts: [updated], expectedRevision: 4 });
+  });
+
+  it.each(['after', 'history'] as const)('accepts an equal %s baseline as a no-op without replacing state or scheduling storage', async source => {
+    await mount(); const target = current.photos[0];
+    const copy = () => source === 'after' ? current.copyAfterToBefore(target.id) : current.setHistoryAsBefore(target.id, target.history[0].id);
+    await act(async () => { expect(copy()).toBe(true); await current.backupCatalog(); });
+    expect(current.photos[0].beforeSettings).toEqual(target.edits); expect(current.photos[0]).not.toBe(target);
+    const before = current.photos; vi.mocked(storage.saveCatalogChanges).mockClear();
+    await act(async () => { expect(copy()).toBe(true); await current.backupCatalog(); });
+    expect(current.photos).toBe(before); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
+  it('reads current After parameters from the latest photo even through an older callback in the same tick', async () => {
+    const { originalId } = await mountVersions(); const copyAfter = current.copyAfterToBefore;
+    await act(async () => { current.updateEdits({ exposure: 2.5, rotation: 90, crop: { x: 0.1, y: 0.2, width: 0.8, height: 0.6 } }, 'Current'); expect(copyAfter(originalId)).toBe(true); });
+    expect(current.photos[0].beforeSettings).toEqual(current.photos[0].edits);
+    expect(current.photos[0].beforeSettings).not.toBe(current.photos[0].edits);
+    expect(current.photos[0].beforeSettings!.exposure).toBe(2.5);
+    const baseline = current.photos[0].beforeSettings;
+    await act(async () => { current.updateEdits({ exposure: 3 }, 'Later'); });
+    expect(current.photos[0].beforeSettings).toBe(baseline); expect(baseline!.exposure).toBe(2.5);
+  });
+
+  it('reads the latest settings of a coalesced history ID through an older callback without restoring that step', async () => {
+    const { originalId } = await mountVersions(); const copyHistory = current.setHistoryAsBefore;
+    await act(async () => { current.updateEdits({ exposure: 2 }, 'Exposure gesture'); });
+    const id = current.photos[0].history.at(-1)!.id; const length = current.photos[0].history.length;
+    await act(async () => { current.updateEdits({ exposure: 3 }, 'Exposure gesture'); expect(copyHistory(originalId, id)).toBe(true); });
+    expect(current.photos[0].history.at(-1)!.id).toBe(id); expect(current.photos[0].history).toHaveLength(length);
+    expect(current.photos[0].beforeSettings!.exposure).toBe(3); expect(current.photos[0].historyIndex).toBe(length - 1);
+  });
+
+  it('rejects a historical ID discarded by a new branch without using its former index', async () => {
+    const { originalId } = await mountVersions(); const copyHistory = current.setHistoryAsBefore;
+    await act(async () => { current.updateEdits({ exposure: 2 }, 'Discarded'); current.copyAfterToBefore(originalId); });
+    const id = current.photos[0].history.at(-1)!.id; const baseline = current.photos[0].beforeSettings;
+    await act(async () => { current.undo(); current.updateEdits({ contrast: 15 }, 'Replacement'); expect(copyHistory(originalId, id)).toBe(false); });
+    expect(current.photos[0].history.at(-1)!.id).not.toBe(id); expect(current.photos[0].beforeSettings).toBe(baseline);
+    expect(current.error).toContain('历史步骤已不存在');
+  });
+
+  it('rejects a historical ID removed by the history limit while retaining the import entry', async () => {
+    let original = photo('original');
+    for (let index = 1; index < 100; index++) original = catalog.applyPhotoEdits(original, { exposure: index / 100 }, `Step ${index}`, index * 1000);
+    const expiredId = original.history[1].id; const importId = original.history[0].id;
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original], albums: [], presets: [] }); await mount();
+    const copyHistory = current.setHistoryAsBefore;
+    await act(async () => { current.updateEdits({ exposure: 2 }, 'Newest'); expect(copyHistory(original.id, expiredId)).toBe(false); });
+    expect(current.photos[0].history).toHaveLength(100); expect(current.photos[0].beforeSettings).toBeUndefined();
+    await act(async () => { expect(copyHistory(original.id, importId)).toBe(true); });
+    expect(current.photos[0].beforeSettings!.exposure).toBe(0); expect(current.photos[0].edits.exposure).toBe(2);
+  });
+
+  it('isolates identical historical IDs on originals and virtual copies', async () => {
+    const original = photo('original'); const copy = createVirtualPhoto(original, [original]);
+    copy.history[0].id = original.history[0].id; copy.history[0].settings.exposure = 2; copy.edits.exposure = 2;
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original, copy], albums: [], presets: [] }); await mount();
+    await act(async () => { expect(current.setHistoryAsBefore(copy.id, original.history[0].id)).toBe(true); });
+    expect(current.photos[1].beforeSettings!.exposure).toBe(2); expect(current.photos[0]).toBe(original);
+    expect(current.selectedId).toBe(original.id);
+    await act(async () => { expect(current.copyAfterToBefore('missing')).toBe(false); expect(current.setHistoryAsBefore('missing', original.history[0].id)).toBe(false); });
+    expect(current.photos[0]).toBe(original);
+  });
+
+  it('copies future history entries without moving the pointer and preserves batch undo and redo', async () => {
+    const { originalId, copyId } = await mountVersions();
+    await act(async () => { current.editPhotos([originalId, copyId], () => ({ exposure: 3 }), 'Batch'); current.copyAfterToBefore(originalId); });
+    const futureId = current.photos[0].history.at(-1)!.id;
+    await act(async () => { current.undo(); current.copyAfterToBefore(copyId); expect(current.setHistoryAsBefore(originalId, futureId)).toBe(true); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2]); expect(current.canRedo).toBe(true);
+    expect(current.photos.map(item => item.beforeSettings!.exposure)).toEqual([3, 2]);
+    expect(current.photos[0].historyIndex).toBe(1);
+    await act(async () => { current.setSelectedId(copyId); current.redo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([3, 3]); expect(current.canUndo).toBe(true);
+    expect(current.photos.map(item => item.beforeSettings!.exposure)).toEqual([3, 2]);
+    expect(current.photos.map(item => item.history.length)).toEqual([3, 3]);
+  });
+
+  it('keeps pending Auto valid while copying current and historical baselines fixed at click time', async () => {
+    const { originalId, copyId } = await mountVersions(); const pending = deferred<Partial<EditSettings>>();
+    const historyId = current.photos[1].history[0].id; let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => {
+      operation = current.runAsyncEdits([originalId, copyId], async target => target.id === originalId ? pending.promise : { exposure: 4 }, 'Auto');
+      expect(current.copyAfterToBefore(originalId)).toBe(true); expect(current.setHistoryAsBefore(copyId, historyId)).toBe(true);
+    });
+    await act(async () => { pending.resolve({ exposure: 3 }); expect(await operation).toBe('applied'); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([3, 4]); expect(current.photos.map(item => item.beforeSettings!.exposure)).toEqual([1, 0]);
+    await act(async () => { current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2]); expect(current.photos.map(item => item.beforeSettings!.exposure)).toEqual([1, 0]);
+  });
+
+  it.each(['after', 'history'] as const)('retains a failed %s baseline save and retries the latest comparison without restoring stale data', async source => {
+    const { originalId } = await mountVersions(); const historyId = current.photos[0].history[0].id;
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => {
+      expect(source === 'after' ? current.copyAfterToBefore(originalId) : current.setHistoryAsBefore(originalId, historyId)).toBe(true);
+      await expect(current.backupCatalog()).rejects.toThrow('pending');
+    });
+    expect(current.saveState).toBe('error'); expect(current.photos[0].beforeSettings!.exposure).toBe(source === 'after' ? 1 : 0);
+    await act(async () => {
+      expect(source === 'after' ? current.setHistoryAsBefore(originalId, historyId) : current.copyAfterToBefore(originalId)).toBe(true);
+      await current.backupCatalog();
+    });
+    expect(current.saveState).toBe('saved'); const writes = vi.mocked(storage.saveCatalogChanges).mock.calls;
+    expect(writes).toHaveLength(2); expect(writes[1][0].expectedRevision).toBe(4);
+    expect(writes[1][0].upserts![0].beforeSettings!.exposure).toBe(source === 'after' ? 0 : 1);
+  });
+
+  it.each(['after', 'history'] as const)('rejects %s clone failures atomically without exposing their details', async source => {
+    const { originalId } = await mountVersions(); const before = current.photos;
+    vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Sensitive clone details'); });
+    await act(async () => { expect(source === 'after' ? current.copyAfterToBefore(originalId) : current.setHistoryAsBefore(originalId, before[0].history[0].id)).toBe(false); });
+    expect(current.photos).toBe(before); expect(current.error).toContain('无法修改照片版本'); expect(current.error).not.toContain('Sensitive');
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
   it('copies a snapshot to Before for the explicit photo without broadcasting or changing edits and persists only that photo', async () => {
     const { originalId, copyId, snapshotId } = await mountVersions();
     await act(async () => { current.setSelectedId(copyId); });
@@ -463,7 +593,7 @@ describe('snapshot name and settings maintenance', () => {
     const { originalId, snapshotId } = await mountVersions(); const before = current.photos;
     vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Sensitive clone detail'); });
     await act(async () => { expect(current.setSnapshotAsBefore(originalId, snapshotId)).toBe(false); });
-    expect(current.photos).toBe(before); expect(current.error).toContain('无法修改快照');
+    expect(current.photos).toBe(before); expect(current.error).toContain('无法修改照片版本');
     expect(current.error).not.toContain('Sensitive'); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
   });
 
@@ -523,9 +653,12 @@ describe('snapshot name and settings maintenance', () => {
       expect(current.updateSnapshot('missing', snapshotId)).toBe(false);
       expect(current.setSnapshotAsBefore('missing', snapshotId)).toBe(false);
       expect(current.resetBeforeSettings('missing')).toBe(false);
+      expect(current.copyAfterToBefore('missing')).toBe(false);
+      expect(current.setHistoryAsBefore('missing', current.photos[0].history[0].id)).toBe(false);
       expect(current.renameSnapshot(originalId, 'missing', 'Wrong snapshot')).toBe(false);
       expect(current.updateSnapshot(originalId, 'missing')).toBe(false);
       expect(current.setSnapshotAsBefore(originalId, 'missing')).toBe(false);
+      expect(current.setHistoryAsBefore(originalId, 'missing')).toBe(false);
       await current.backupCatalog();
     });
     expect(current.photos).toBe(before); expect(current.error).toContain('已不存在');
@@ -550,7 +683,7 @@ describe('snapshot name and settings maintenance', () => {
     const before = current.photos;
     vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Internal clone detail'); });
     await act(async () => { expect(current.updateSnapshot(originalId, snapshotId)).toBe(false); });
-    expect(current.photos).toBe(before); expect(current.error).toBe('无法修改快照，请检查当前照片的调整后重试。');
+    expect(current.photos).toBe(before); expect(current.error).toBe('无法修改照片版本，请检查当前照片的调整后重试。');
     expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
   });
 
@@ -614,6 +747,8 @@ describe('snapshot name and settings maintenance', () => {
       expect(current.updateSnapshot('existing', 'snapshot')).toBe(false);
       expect(current.setSnapshotAsBefore('existing', 'snapshot')).toBe(false);
       expect(current.resetBeforeSettings('existing')).toBe(false);
+      expect(current.copyAfterToBefore('existing')).toBe(false);
+      expect(current.setHistoryAsBefore('existing', 'history')).toBe(false);
     });
     expect(current.error).toContain('尚未成功载入'); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
     await act(async () => { root!.unmount(); root = undefined; });
@@ -621,6 +756,8 @@ describe('snapshot name and settings maintenance', () => {
     expect(current.updateSnapshot('existing', 'snapshot')).toBe(false);
     expect(current.setSnapshotAsBefore('existing', 'snapshot')).toBe(false);
     expect(current.resetBeforeSettings('existing')).toBe(false);
+    expect(current.copyAfterToBefore('existing')).toBe(false);
+    expect(current.setHistoryAsBefore('existing', 'history')).toBe(false);
   });
 
   it('rejects further maintenance after a revision conflict without overwriting the conflict message', async () => {
@@ -633,6 +770,8 @@ describe('snapshot name and settings maintenance', () => {
       expect(current.updateSnapshot(originalId, snapshotId)).toBe(false);
       expect(current.setSnapshotAsBefore(originalId, snapshotId)).toBe(false);
       expect(current.resetBeforeSettings(originalId)).toBe(false);
+      expect(current.copyAfterToBefore(originalId)).toBe(false);
+      expect(current.setHistoryAsBefore(originalId, current.photos[0].history[0].id)).toBe(false);
     });
     expect(current.canWrite).toBe(false); expect(current.photos).toBe(before);
     expect(current.error).toContain('另一个标签页'); expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
@@ -642,12 +781,15 @@ describe('snapshot name and settings maintenance', () => {
     const { originalId, snapshotId } = await mountVersions();
     const rename = current.renameSnapshot; const update = current.updateSnapshot;
     const setBefore = current.setSnapshotAsBefore; const resetBefore = current.resetBeforeSettings;
+    const copyAfter = current.copyAfterToBefore; const copyHistory = current.setHistoryAsBefore; const historyId = current.photos[0].history[0].id;
     const reading = deferred<archive.CatalogArchive>();
     vi.mocked(archive.readCatalogArchive).mockImplementationOnce(() => {
       expect(rename(originalId, snapshotId, 'Blocked')).toBe(false);
       expect(update(originalId, snapshotId)).toBe(false);
       expect(setBefore(originalId, snapshotId)).toBe(false);
       expect(resetBefore(originalId)).toBe(false);
+      expect(copyAfter(originalId)).toBe(false);
+      expect(copyHistory(originalId, historyId)).toBe(false);
       return reading.promise;
     });
     let operation!: ReturnType<typeof current.restoreCatalog>;
@@ -662,6 +804,8 @@ describe('snapshot name and settings maintenance', () => {
     await act(async () => { expect(rename(originalId, snapshotId, 'Allowed')).toBe(true); expect(update(originalId, snapshotId)).toBe(true); });
     expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Allowed', settings: { exposure: 1 } });
     await act(async () => { expect(setBefore(originalId, snapshotId)).toBe(true); expect(resetBefore(originalId)).toBe(true); });
+    await act(async () => { expect(copyAfter(originalId)).toBe(true); expect(copyHistory(originalId, historyId)).toBe(true); });
+    expect(current.photos[0].beforeSettings!.exposure).toBe(0);
   });
 
   it('blocks maintenance throughout the restore write transaction', async () => {
@@ -673,6 +817,7 @@ describe('snapshot name and settings maintenance', () => {
     await act(async () => {
       expect(current.renameSnapshot(originalId, snapshotId, 'Blocked')).toBe(false); expect(current.updateSnapshot(originalId, snapshotId)).toBe(false);
       expect(current.setSnapshotAsBefore(originalId, snapshotId)).toBe(false); expect(current.resetBeforeSettings(originalId)).toBe(false);
+      expect(current.copyAfterToBefore(originalId)).toBe(false); expect(current.setHistoryAsBefore(originalId, current.photos[0].history[0].id)).toBe(false);
     });
     expect(current.photos).toBe(before); expect(current.canWrite).toBe(false); expect(current.error).toContain('正在恢复目录');
     await act(async () => { writing.resolve(); await operation; });
@@ -683,12 +828,15 @@ describe('snapshot name and settings maintenance', () => {
     const { originalId, snapshotId } = await mountVersions();
     const rename = current.renameSnapshot; const update = current.updateSnapshot;
     const setBefore = current.setSnapshotAsBefore; const resetBefore = current.resetBeforeSettings;
+    const copyAfter = current.copyAfterToBefore; const copyHistory = current.setHistoryAsBefore; const historyId = current.photos[0].history[0].id;
     const decoding = deferred<Photo>();
     vi.spyOn(catalog, 'importPhotoFile').mockImplementationOnce(() => {
       expect(rename(originalId, snapshotId, 'Blocked')).toBe(false);
       expect(update(originalId, snapshotId)).toBe(false);
       expect(setBefore(originalId, snapshotId)).toBe(false);
       expect(resetBefore(originalId)).toBe(false);
+      expect(copyAfter(originalId)).toBe(false);
+      expect(copyHistory(originalId, historyId)).toBe(false);
       return decoding.promise;
     });
     let operation!: Promise<void>;
@@ -699,6 +847,8 @@ describe('snapshot name and settings maintenance', () => {
     await act(async () => { expect(rename(originalId, snapshotId, 'Allowed')).toBe(true); expect(update(originalId, snapshotId)).toBe(true); });
     expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Allowed', settings: { exposure: 1 } });
     await act(async () => { expect(setBefore(originalId, snapshotId)).toBe(true); expect(resetBefore(originalId)).toBe(true); });
+    await act(async () => { expect(copyAfter(originalId)).toBe(true); expect(copyHistory(originalId, historyId)).toBe(true); });
+    expect(current.photos[0].beforeSettings!.exposure).toBe(0);
   });
 });
 

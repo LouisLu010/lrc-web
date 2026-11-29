@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createPhotoRecord, hydratePhoto, releasePhoto } from './catalog';
-import { addPhotoSnapshot, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
+import { applyPhotoEdits, createPhotoRecord, hydratePhoto, releasePhoto, restorePhotoHistory } from './catalog';
+import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
 import { defaultEdits } from './defaults';
 import { createLocalMask } from './local-masks';
 import type { EditSettings } from '../types';
@@ -262,5 +262,77 @@ describe('snapshot before settings', () => {
     expect(original.beforeSettings!.channelCurves.red[0].y).toBe(0); expect(first.beforeSettings!.channelCurves.red[0].y).toBe(0);
     expect(resetPhotoBeforeSettings(first).beforeSettings).toBeUndefined(); expect(original.beforeSettings).toBeDefined();
     [original, first, second].forEach(releasePhoto);
+  });
+});
+
+describe('current and historical Before settings', () => {
+  it.each(['after', 'history'] as const)('deeply copies all %s parameters without changing current edits or the history pointer', source => {
+    const original = photo(); const settings = defaultEdits(); const mask = createLocalMask('brush');
+    mask.strokes = [{ id: 'stroke', mode: 'paint', radius: 0.02, feather: 20, opacity: 90, points: [{ x: 0.25, y: 0.75 }] }];
+    Object.assign(settings, { exposure: 1.5, rotation: 90, straighten: 3, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, masks: [mask] });
+    settings.retouches = [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }];
+    settings.channelCurves.blue[0].y = 0.2; settings.parametricCurve.shadows = 20;
+    settings.colorGrading.shadows.hue = 180; settings.perspective.vertical = 10; settings.detail.luminanceNoise = 20;
+    original.history.push({ id: 'future', label: 'Future', timestamp: 20, settings });
+    if (source === 'after') original.edits = settings;
+    Object.freeze(original.history); Object.freeze(original);
+    const copied = source === 'after' ? copyPhotoEditsToBefore(original) : copyPhotoHistoryToBefore(original, 'future');
+    expect(copied.beforeSettings).toEqual(settings); expect(copied.beforeSettings).not.toBe(settings);
+    for (const key of ['edits', 'history', 'historyIndex', 'snapshots', 'metadata', 'blob', 'url'] as const) expect(copied[key]).toBe(original[key]);
+    copied.beforeSettings!.channelCurves.blue[0].y = 0.9; copied.beforeSettings!.parametricCurve.shadows = -20;
+    copied.beforeSettings!.masks[0].strokes![0].points[0].x = 0.5; copied.beforeSettings!.retouches[0].source.x = 0.4;
+    copied.beforeSettings!.crop!.x = 0.3; copied.beforeSettings!.colorGrading.shadows.hue = 45;
+    copied.beforeSettings!.perspective.vertical = 5; copied.beforeSettings!.detail.luminanceNoise = 40;
+    expect(settings.channelCurves.blue[0].y).toBe(0.2); expect(settings.parametricCurve.shadows).toBe(20);
+    expect(mask.strokes[0].points[0].x).toBe(0.25); expect(settings.retouches[0].source.x).toBe(0.2);
+    expect(settings.crop!.x).toBe(0.1); expect(settings.colorGrading.shadows.hue).toBe(180);
+    expect(settings.perspective.vertical).toBe(10); expect(settings.detail.luminanceNoise).toBe(20);
+    expect(original.historyIndex).toBe(0); releasePhoto(original);
+  });
+
+  it.each(['after', 'history'] as const)('normalizes legacy %s parameters, makes default settings explicit and returns no-ops unchanged', source => {
+    const original = photo(); const apply = source === 'after' ? copyPhotoEditsToBefore : (target: typeof original) => copyPhotoHistoryToBefore(target, target.history[0].id);
+    const explicit = apply(original);
+    expect(explicit).not.toBe(original); expect(explicit.beforeSettings).toEqual(defaultEdits());
+    expect(apply(explicit)).toBe(explicit);
+    if (source === 'after') original.edits = { exposure: 2 } as EditSettings;
+    else original.history[0].settings = { exposure: 2 } as EditSettings;
+    const copied = apply(original);
+    expect(copied.beforeSettings).toEqual({ ...defaultEdits(), exposure: 2 }); expect(apply(copied)).toBe(copied);
+    releasePhoto(original);
+  });
+
+  it('looks up a historical step by ID after indices move and does not substitute a missing entry', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 1 }, 'First', 1000);
+    const target = original.history[1];
+    const later = applyPhotoEdits(original, { exposure: 2 }, 'Later', 2000);
+    const reordered = { ...later, history: [later.history[0], later.history[2], target] };
+    const copied = copyPhotoHistoryToBefore(reordered, target.id);
+    expect(copied.beforeSettings!.exposure).toBe(1); expect(copied.historyIndex).toBe(reordered.historyIndex);
+    expect(copyPhotoHistoryToBefore(reordered, 'missing')).toBe(reordered);
+    const withoutTarget = { ...copied, history: [later.history[0], later.history[2]] };
+    expect(copyPhotoHistoryToBefore(withoutTarget, target.id)).toBe(withoutTarget);
+    releasePhoto(original);
+  });
+
+  it('keeps a copied historical baseline fixed when its source step is coalesced, undone or discarded', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 1 }, 'Exposure', 1000); const id = original.history[1].id;
+    const copied = copyPhotoHistoryToBefore(original, id); const baseline = copied.beforeSettings;
+    const coalesced = applyPhotoEdits(copied, { exposure: 2 }, 'Exposure', 1100);
+    expect(coalesced.history[1].id).toBe(id); expect(coalesced.beforeSettings).toBe(baseline);
+    expect(copyPhotoHistoryToBefore(coalesced, id).beforeSettings!.exposure).toBe(2);
+    const branched = applyPhotoEdits(restorePhotoHistory(coalesced, 0), { contrast: 10 }, 'New branch', 2000);
+    expect(branched.history.some(entry => entry.id === id)).toBe(false);
+    expect(branched.beforeSettings).toBe(baseline); expect(baseline!.exposure).toBe(1);
+    releasePhoto(original);
+  });
+
+  it('uses only the supplied photo when originals and virtual copies have the same historical ID', () => {
+    const original = photo(); const copy = createVirtualPhoto(original, [original]);
+    copy.history[0].id = original.history[0].id; copy.history[0].settings.exposure = 2; copy.edits.exposure = 3;
+    const historical = copyPhotoHistoryToBefore(copy, copy.history[0].id); const current = copyPhotoEditsToBefore(historical);
+    expect(historical.beforeSettings!.exposure).toBe(2); expect(current.beforeSettings!.exposure).toBe(3);
+    expect(original.beforeSettings).toBeUndefined(); expect(original.edits.exposure).toBe(0); expect(original.history[0].settings.exposure).toBe(0);
+    expect(copy.beforeSettings).toBeUndefined(); releasePhoto(original); releasePhoto(copy);
   });
 });

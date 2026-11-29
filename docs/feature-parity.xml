@@ -25,8 +25,13 @@
   </spec-entry>
   <spec-entry category="arch" keywords="versions,history,snapshots" date="2026-11-29" source="src/lib/photo-versions.ts:1;src/components/PhotoVersionsPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/develop-module-options.html;https://jkost.com/blog/2024/08/working-with-snapshots-in-lightroom-classic-and-photoshop.html">
     <requirement>虚拟副本、命名快照、快照重命名及用当前设置更新、共享快照、快照设置用作修改前比较、导航器预览、历史跳转/重命名/清理及用于修改前比较、版本重命名及主版本切换。</requirement>
-    <status>partial：独立副本、快照保存/重命名/更新/恢复/删除及历史，面板按名称排序；新增快照完整设置用于修改前比较、恢复默认比较、悬停及键盘聚焦导航器预览。自定义比较基准为独立深拷贝，不随原快照修改或删除而改变，随刷新、虚拟副本及目录备份恢复；维护操作保留当前编辑与撤销/重做，不广播自动同步。默认比较保留当前几何，自定义基准使用快照几何，后者尚未专项验证 Adobe 的裁剪/旋转例外。仍缺原图与虚拟副本共享快照、主版本切换、虚拟副本重命名、历史步预览及用于比较、历史重命名和清理及更多批量管理。</status>
+    <status>partial：独立副本、快照保存/重命名/更新/恢复/删除及历史，面板按名称排序；快照完整设置用于修改前比较、恢复默认比较、悬停及键盘聚焦导航器预览。新增按历史步骤 ID 设置修改前基准，点击时读取该步骤最新参数，过期步骤拒绝；不跳转历史，保留原有整批撤销/重做。自定义比较基准为独立深拷贝，不随原快照修改或删除而改变，随刷新、虚拟副本及目录备份恢复；维护操作不广播自动同步。默认比较保留当前几何，自定义基准使用来源的完整几何，后者尚未专项验证 Adobe 的裁剪/旋转例外。仍缺原图与虚拟副本共享快照、主版本切换、虚拟副本重命名、历史步预览、历史重命名和清理及更多批量管理。</status>
     <evidence>src/lib/photo-versions.test.ts；src/hooks/useCatalog.test.ts；src/lib/storage.test.ts；src/lib/catalog-archive.test.ts；src/components/PhotoVersionsPanel.test.tsx；src/components/Sidebar.test.tsx；src/components/DevelopWorkspace.test.tsx；e2e/snapshot-management.spec.ts；e2e/snapshot-before-preview.spec.ts，名称校验、完整参数深拷贝、相同 ID 副本隔离、目录写入门控、历史保留、Before 设置独立及清除、导航器预览无写入及布局跳动、刷新与 ZIP 往返、像素与触屏操作。</evidence>
+  </spec-entry>
+  <spec-entry category="arch" keywords="develop,before,after,comparison" date="2026-11-29" source="src/components/DevelopWorkspace.tsx:1;src/components/BeforePhotoView.tsx:1;src/hooks/usePhotoHistogram.ts:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/develop-module-tools.html">
+    <requirement>独立修改前视图、左右/上下完整及分割比较、同步缩放和平移、历史步骤用于修改前基准、两侧设置双向复制及交换。</requirement>
+    <status>partial：反斜杠切换独立修改前，Y 切换前后比较；新增明确的左右/上下完整布局，以及当前设置复制为修改前基准。基准使用独立完整参数；查看与改基准不写编辑历史。独立修改前视图仍以当前修改后设置计算直方图，校验照片和实际渲染来源，拒绝过期结果。仍缺分割比较、比较中同步缩放/平移、Before→After、原子交换及完整撤销；几何例外与 Adobe 结果等同性尚未完成专项验证。</status>
+    <evidence>src/lib/photo-versions.test.ts；src/hooks/useCatalog.test.ts；src/hooks/usePhotoHistogram.test.tsx；src/components/PhotoCanvas.test.tsx；src/components/BeforePhotoView.test.tsx；src/components/DevelopWorkspace.test.tsx；src/components/Sidebar.test.tsx；src/App.before.test.tsx；e2e/develop-before-workflow.spec.ts。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="library,quick-develop,relative,batch" date="2026-11-29" source="src/lib/quick-develop.ts:1;src/components/QuickDevelopPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/using-quick-develop-panel.html;https://jkost.com/blog/2024/07/using-the-quick-develop-panel-in-lightroom-classic.html">
     <requirement>图库快速修改的多图相对调整、大小步长、半步操作、预设、白平衡、处理方式、自动、重置及不同视图选择范围。</requirement>

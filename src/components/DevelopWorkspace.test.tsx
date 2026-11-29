@@ -27,12 +27,13 @@ function makePhoto(id = 'a'): Photo {
 async function render(patch: Partial<Props> = {}) { props = { ...props, ...patch }; await act(async () => root.render(createElement(DevelopWorkspace, props))); }
 function canvasProps(canvas: HTMLCanvasElement) { const result = rendered.get(Number(canvas.dataset.instance)); expect(result).toBeDefined(); return result!; }
 function canvases() { return [...container.querySelectorAll<HTMLCanvasElement>('canvas')]; }
+function button(label: string) { const target = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`); expect(target).not.toBeNull(); return target!; }
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class { constructor(private callback: ResizeObserverCallback) {} observe(target: Element) { this.callback([{ target, contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver); } disconnect() {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container); instanceCount = 0; rendered.clear();
-  props = { photo: makePhoto(), compare: true, onCompare: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
+  props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -69,7 +70,7 @@ describe('Develop Before comparison', () => {
   });
 
   it('keeps a custom baseline out of the single-photo editing preview', async () => {
-    await render({ photo: { ...props.photo!, beforeSettings: { ...defaultEdits(), exposure: -3 } }, compare: false });
+    await render({ photo: { ...props.photo!, beforeSettings: { ...defaultEdits(), exposure: -3 } }, view: 'after' });
     expect(canvases()).toHaveLength(1); const preview = canvasProps(canvases()[0]); expect(preview.edits).toBe(props.photo!.edits); expect(preview.before).toBeUndefined(); expect(preview.onRender).toBe(props.onRender);
   });
 
@@ -80,7 +81,7 @@ describe('Develop Before comparison', () => {
 
   it('preserves separate canvas and retouch identities until the active photo changes', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await render({ compare: false, tool: 'retouch' });
+    await render({ view: 'after', tool: 'retouch' });
     const firstCanvas = canvases()[0]; const firstOverlay = container.querySelector('.retouch-overlay');
     expect(firstOverlay).not.toBeNull(); expect(firstCanvas.parentElement).toBe(firstOverlay!.parentElement);
     await render({ photo: { ...props.photo!, rating: 3 } });
@@ -89,5 +90,42 @@ describe('Develop Before comparison', () => {
     expect(canvases()).toHaveLength(1); expect(container.querySelectorAll('.retouch-overlay')).toHaveLength(1);
     expect(canvases()[0]).not.toBe(firstCanvas); expect(container.querySelector('.retouch-overlay')).not.toBe(firstOverlay);
     expect(canvasProps(canvases()[0]).photo).toBe(second); expect(error).not.toHaveBeenCalled();
+  });
+
+  it('shows only the baseline with its own actual aspect and never sends it to the After histogram', async () => {
+    const settings = { ...defaultEdits(), rotation: 90, crop: { x: 0, y: 0, width: 0.3, height: 1 } };
+    await render({ view: 'before', photo: { ...props.photo!, beforeSettings: settings } });
+    const preview = canvasProps(canvases()[0]); expect(canvases()).toHaveLength(1); expect(preview.edits).toBe(settings); expect(preview.before).toBe(false);
+    const canvas = canvases()[0]; canvas.width = 240; canvas.height = 1200;
+    await act(async () => preview.onRender!(canvas, { photoId: props.photo!.id, url: props.photo!.url, baseEdits: props.photo!.edits, requestedEdits: settings, edits: settings, before: false }));
+    expect(parseFloat(container.querySelector<HTMLDivElement>('.before-photo-positioner')!.style.aspectRatio)).toBe(0.2);
+    expect(props.onRender).not.toHaveBeenCalled(); expect(button('放大照片').disabled).toBe(true); expect(button('适合窗口').disabled).toBe(true);
+    expect(container.querySelector('.image-positioner')).toBeNull();
+  });
+
+  it('changes complete comparison direction without remounting either image', async () => {
+    await render(); const previous = canvases();
+    await render({ comparisonLayout: 'top-bottom' });
+    expect(container.querySelector('.comparison-top-bottom')).not.toBeNull(); expect(canvases()).toEqual(previous);
+    await render({ comparisonLayout: 'left-right' }); expect(container.querySelector('.comparison-left-right')).not.toBeNull();
+    expect(canvases()).toEqual(previous); expect(button('左右完整对比').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('exposes three view controls and layout actions while keeping copy separate', async () => {
+    await render({ view: 'after' });
+    await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('before');
+    await render({ view: 'before' }); await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('after');
+    await act(async () => button('修改前后对比').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
+    await act(async () => button('上下完整对比').click()); expect(props.onComparisonLayoutChange).toHaveBeenLastCalledWith('top-bottom'); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
+    await act(async () => button('将当前设置用作修改前').click()); expect(props.onCopyAfterToBefore).toHaveBeenCalledOnce();
+    expect(props.onEdit).not.toHaveBeenCalled();
+  });
+
+  it('allows read-only view controls but disables baseline writes and empty-photo controls', async () => {
+    await render({ canWrite: false }); expect(button('将当前设置用作修改前').disabled).toBe(true);
+    await act(async () => button('将当前设置用作修改前').click()); expect(props.onCopyAfterToBefore).not.toHaveBeenCalled();
+    await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenCalledWith('before');
+    await render({ photo: null }); expect(button('仅修改前').disabled).toBe(true); expect(button('修改前后对比').disabled).toBe(true);
+    expect(container.querySelector('.before-comparison-toolbar')).toBeNull();
   });
 });

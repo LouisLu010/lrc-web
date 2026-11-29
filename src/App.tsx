@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AlertCircle, Check, ChevronDown, Database, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
-import type { Album, EditSettings, HistogramData, Module, PhotoRecord, Preset } from './types';
+import type { Album, EditSettings, Module, PhotoRecord, Preset } from './types';
 import { useCatalog } from './hooks/useCatalog';
+import { usePhotoHistogram } from './hooks/usePhotoHistogram';
 import { defaultEdits, PRESETS } from './lib/defaults';
 import { editIntentKey, resolveEditPatch, type EditIntent } from './lib/edit-intent';
-import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
+import { loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
 import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
 import type { LibraryView } from './lib/library-views';
 import { QUICK_DEVELOP_LABELS, quickDevelopTargetIds, resolveQuickDevelop, type QuickDevelopAction } from './lib/quick-develop';
@@ -12,7 +13,7 @@ import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } f
 import { selectEditSettings, type EditGroupId } from './lib/edit-transfer';
 import { Sidebar } from './components/Sidebar';
 import { Inspector, type EditTool } from './components/Inspector';
-import { DevelopWorkspace } from './components/DevelopWorkspace';
+import { DevelopWorkspace, type ComparisonLayout, type DevelopView } from './components/DevelopWorkspace';
 import { LibraryWorkspace } from './components/LibraryWorkspace';
 import { Filmstrip } from './components/Filmstrip';
 import { PublicationWorkspace } from './components/PublicationWorkspace';
@@ -35,7 +36,6 @@ export default function App() {
   const [libraryView, setLibraryView] = useState<LibraryView>('grid');
   const [filter, setFilter] = useState<LibraryFilter>(INITIAL_FILTER);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [histogram, setHistogram] = useState<HistogramData | null>(null);
   const [tool, setTool] = useState<EditTool>('adjust');
   const [cropRatio, setCropRatio] = useState(0);
   const [cropResetVersion, setCropResetVersion] = useState(0);
@@ -44,7 +44,8 @@ export default function App() {
   const [retouchSource, setRetouchSource] = useState<RetouchPoint | null>(null);
   const [retouchSampling, setRetouchSampling] = useState(false);
   const [retouchId, setRetouchId] = useState<string | null>(null);
-  const [compare, setCompare] = useState(false);
+  const [developView, setDevelopView] = useState<DevelopView>('after');
+  const [comparisonLayout, setComparisonLayout] = useState<ComparisonLayout>(() => window.matchMedia('(max-width: 760px)').matches ? 'top-bottom' : 'left-right');
   const [clipboard, setClipboard] = useState<Partial<EditSettings> | null>(null);
   const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | 'smart' | 'deleteSmart' | null>(null);
   const [editingSmartAlbum, setEditingSmartAlbum] = useState<Album | null>(null);
@@ -58,6 +59,7 @@ export default function App() {
   const [autoSync, setAutoSync] = useState(false);
   const autoRequest = useRef(0);
   const editGesture = useRef(0);
+  const { histogram, onRender: handleRender } = usePhotoHistogram(activePhoto, module !== 'develop' ? 300 : developView === 'before' && tool === 'adjust' ? 1400 : null, module === 'develop' ? `${developView}:${tool}` : module);
 
   const filteredPhotos = useMemo(() => filterPhotos(photos, filter, catalog.albums), [photos, filter, catalog.albums]);
   const effectiveIds = useMemo(() => { const visibleIds = new Set(filteredPhotos.map(photo => photo.id)); const ids = selectedIds.filter(id => visibleIds.has(id)); return ids.length ? ids : selectedId && visibleIds.has(selectedId) ? [selectedId] : []; }, [filteredPhotos, selectedIds, selectedId]);
@@ -70,7 +72,7 @@ export default function App() {
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 3800); return () => clearTimeout(timeout); }, [toast]);
-  useEffect(() => { setMaskId(null); setHistogram(null); setRetouchSource(null); setRetouchId(null); setRetouchSampling(false); }, [selectedId]);
+  useEffect(() => { setMaskId(null); setRetouchSource(null); setRetouchId(null); setRetouchSampling(false); }, [selectedId]);
   useEffect(() => { if (retouchId && !activePhoto?.edits.retouches.some(stroke => stroke.id === retouchId)) setRetouchId(null); }, [activePhoto?.edits.retouches, retouchId]);
   useEffect(() => { if (maskId && !activePhoto?.edits.masks.some(mask => mask.id === maskId)) setMaskId(null); }, [activePhoto?.edits.masks, maskId]);
   useEffect(() => {
@@ -118,6 +120,10 @@ export default function App() {
     const targets = module === 'library' ? [activePhoto.id] : editTargetIds;
     return catalog.editPhotos(targets, () => snapshot.settings, `恢复快照：${snapshot.name}`, { coalesceKey: false });
   };
+  const showBeforeComparison = () => {
+    setModule('develop'); setTool('adjust'); setDevelopView('compare');
+    setMobileSidebar(false); setMobileInspector(false);
+  };
   const copySettings = () => { if (activePhoto) setDialog('copy'); };
   const pasteSettings = () => { if (clipboard && activePhoto && applyEdit(clipboard, '粘贴调整设置', undefined, true)) notify(`已将复制的调整应用到 ${editTargetIds.length} 张照片`); };
   const syncSettings = () => { if (activePhoto && effectiveIds.length > 1) setDialog('sync'); };
@@ -136,7 +142,6 @@ export default function App() {
     notify('已创建独立编辑的虚拟副本');
   };
   const importFiles = async (files: File[]) => { if (!catalog.canWrite || busy || !files.length) return; await catalog.importFiles(files); setDialog(null); setFilter(INITIAL_FILTER); setSelectedIds([]); setLibraryView('grid'); setModule('library'); };
-  const handleRender = useCallback((canvas: HTMLCanvasElement) => { const sample = document.createElement('canvas'); sample.width = 256; sample.height = Math.max(1, Math.round(canvas.height / canvas.width * 256)); const context = sample.getContext('2d', { willReadFrequently: true }); if (!context) return; context.drawImage(canvas, 0, 0, sample.width, sample.height); setHistogram(computeHistogram(context.getImageData(0, 0, sample.width, sample.height).data)); }, []);
   const autoEdit = async () => {
     if (!activePhoto) return;
     const request = ++autoRequest.current;
@@ -155,16 +160,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!activePhoto) { setHistogram(null); return; }
-    if (module === 'develop') return;
-    let cancelled = false;
-    void loadImage(activePhoto.url).then(image => {
-      if (!cancelled) handleRender(renderPhoto(image, activePhoto.edits, { maxDimension: 300 }));
-    }).catch(() => { if (!cancelled) setHistogram(null); });
-    return () => { cancelled = true; };
-  }, [activePhoto?.url, activePhoto?.edits, module, handleRender]);
-
-  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey) return;
       const target = event.target as HTMLElement;
@@ -180,10 +175,13 @@ export default function App() {
         setLibraryView(({ g: 'grid', e: 'loupe', c: 'compare', n: 'survey' } as const)[key as 'g' | 'e' | 'c' | 'n']);
         setModule('library');
       }
-      else if (!command && key === 'd') setModule('develop');
-      else if (!command && key === 'r') { setModule('develop'); setTool('crop'); }
-      else if (!command && key === 'q') { setModule('develop'); setTool('retouch'); setCompare(false); }
-      else if (!command && (key === 'y' || key === '\\')) { setTool('adjust'); setCompare(value => !value); }
+      else if (!command && key === 'd') { setModule('develop'); setDevelopView('after'); }
+      else if (!command && key === 'r') { setModule('develop'); setTool('crop'); setDevelopView('after'); }
+      else if (!command && key === 'q') { setModule('develop'); setTool('retouch'); setDevelopView('after'); }
+      else if (!command && (key === 'y' || key === '\\')) {
+        event.preventDefault();
+        if (!event.repeat && activePhoto) { setModule('develop'); setTool('adjust'); setDevelopView(value => key === 'y' ? value === 'compare' ? 'after' : 'compare' : value === 'before' ? 'after' : 'before'); }
+      }
       else if (!command && (module === 'library' || module === 'develop')) {
         if (key === 'arrowright') { event.preventDefault(); navigatePhoto(1); }
         else if (key === 'arrowleft') { event.preventDefault(); navigatePhoto(-1); }
@@ -226,7 +224,8 @@ export default function App() {
       <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={applyPreset} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
         onCreateCopy={createVirtualCopy} onCreateSnapshot={catalog.createSnapshot} onRestoreSnapshot={restoreSnapshot} onDeleteSnapshot={catalog.deleteSnapshot}
         onRenameSnapshot={catalog.renameSnapshot} onUpdateSnapshot={catalog.updateSnapshot}
-        onSetSnapshotAsBefore={(photoId, snapshotId) => { if (!catalog.canWrite || busy) return false; const saved = catalog.setSnapshotAsBefore(photoId, snapshotId); if (saved) { setModule('develop'); setTool('adjust'); setCompare(true); setMobileSidebar(false); setMobileInspector(false); } return saved; }}
+        onSetSnapshotAsBefore={(photoId, snapshotId) => { if (!catalog.canWrite || busy) return false; const saved = catalog.setSnapshotAsBefore(photoId, snapshotId); if (saved) showBeforeComparison(); return saved; }}
+        onSetHistoryAsBefore={(photoId, historyId) => { if (!catalog.canWrite || busy) return false; const saved = catalog.setHistoryAsBefore(photoId, historyId); if (saved) showBeforeComparison(); return saved; }}
         onResetBeforeSettings={catalog.resetBeforeSettings} previewEnabled={!dialog}
         presets={catalog.presets} canWrite={catalog.canWrite && !busy} onSavePreset={catalog.savePreset} onDeletePreset={catalog.removePreset} onImportPresets={catalog.importPresets}
         onCreateSmartCollection={() => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(null); setDialog('smart'); } }}
@@ -244,7 +243,9 @@ export default function App() {
         onClearFilter={() => updateFilter(INITIAL_FILTER)}
         onUndo={catalog.undo} onRedo={catalog.redo} canUndo={catalog.canUndo} canRedo={catalog.canRedo}
       /> : module === 'develop' ? <DevelopWorkspace
-        photo={activePhoto} compare={compare} onCompare={() => { setTool('adjust'); setCompare(value => !value); }}
+        photo={activePhoto} view={developView} onViewChange={view => { setTool('adjust'); setDevelopView(view); }}
+        comparisonLayout={comparisonLayout} onComparisonLayoutChange={setComparisonLayout} canWrite={catalog.canWrite && !busy}
+        onCopyAfterToBefore={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyAfterToBefore(activePhoto.id)) showBeforeComparison(); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
         retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}
         onRetouchSource={setRetouchSource} onRetouchSampling={setRetouchSampling} onRetouchSelect={setRetouchId}
@@ -257,7 +258,7 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
-        onTool={(value) => { setTool(value); setModule('develop'); if (value === 'retouch' || value === 'mask') setCompare(false); }}
+        onTool={(value) => { setTool(value); setModule('develop'); setDevelopView('after'); }}
         retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}
         retouchSource={retouchSource} retouchSampling={retouchSampling} onRetouchSampling={setRetouchSampling}
         retouchId={retouchId} onRetouchSelect={setRetouchId}

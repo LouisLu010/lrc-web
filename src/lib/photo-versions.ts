@@ -1,4 +1,4 @@
-import type { Photo, PhotoSnapshot } from '../types';
+import type { EditSettings, Photo, PhotoSnapshot } from '../types';
 import { applyPhotoEdits, createId, hydratePhoto } from './catalog';
 import { normalizeEdits } from './defaults';
 
@@ -51,12 +51,24 @@ export function updatePhotoSnapshot(photo: Photo, id: string): Photo {
   return { ...photo, snapshots: photo.snapshots!.map(item => item.id === id ? { ...item, settings } : item) };
 }
 
-export function copyPhotoSnapshotToBefore(photo: Photo, id: string): Photo {
-  const snapshot = photo.snapshots?.find(item => item.id === id);
-  if (!snapshot) return photo;
-  const beforeSettings = normalizeEdits(snapshot.settings);
+function copyPhotoSettingsToBefore(photo: Photo, settings: EditSettings): Photo {
+  const beforeSettings = normalizeEdits(settings);
   if (photo.beforeSettings !== undefined && JSON.stringify(normalizeEdits(photo.beforeSettings)) === JSON.stringify(beforeSettings)) return photo;
   return { ...photo, beforeSettings };
+}
+
+export function copyPhotoSnapshotToBefore(photo: Photo, id: string): Photo {
+  const snapshot = photo.snapshots?.find(item => item.id === id);
+  return snapshot ? copyPhotoSettingsToBefore(photo, snapshot.settings) : photo;
+}
+
+export function copyPhotoEditsToBefore(photo: Photo): Photo {
+  return copyPhotoSettingsToBefore(photo, photo.edits);
+}
+
+export function copyPhotoHistoryToBefore(photo: Photo, id: string): Photo {
+  const entry = photo.history.find(item => item.id === id);
+  return entry ? copyPhotoSettingsToBefore(photo, entry.settings) : photo;
 }
 
 export function resetPhotoBeforeSettings(photo: Photo): Photo {

@@ -2,6 +2,19 @@ import { memo, useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { EditSettings, Photo } from '../types';
 import { loadImage, renderPhoto } from '../lib/image-engine';
 
+export interface PhotoRenderSource {
+  photoId: string;
+  url: string;
+  baseEdits: EditSettings;
+  requestedEdits: EditSettings;
+  edits: EditSettings;
+  before: boolean;
+  requestedMaskReferenceEdits?: EditSettings;
+  maskReferenceEdits?: EditSettings;
+}
+
+export type PhotoRenderHandler = (canvas: HTMLCanvasElement, source: PhotoRenderSource) => void;
+
 interface Props {
   photo: Photo;
   edits?: EditSettings;
@@ -9,7 +22,7 @@ interface Props {
   maxDimension?: number;
   maskReferenceEdits?: EditSettings;
   className?: string;
-  onRender?: (canvas: HTMLCanvasElement) => void;
+  onRender?: PhotoRenderHandler;
 }
 
 export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edits, before = false, maxDimension = 1400, maskReferenceEdits, className = '', onRender }: Props) {
@@ -35,7 +48,7 @@ export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edit
           canvas.height = rendered.height;
           canvas.getContext('2d')?.drawImage(rendered, 0, 0);
           setReady(true);
-          onRender?.(canvas);
+          onRender?.(canvas, { photoId: photo.id, url: photo.url, baseEdits: photo.edits, requestedEdits: edits, edits: deferredEdits, before, requestedMaskReferenceEdits: maskReferenceEdits, maskReferenceEdits: deferredMaskReference });
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : 'Image rendering failed.');
         }
@@ -44,7 +57,7 @@ export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edit
       if (!cancelled) setError(cause instanceof Error ? cause.message : 'Image loading failed.');
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [photo.url, deferredEdits, before, maxDimension, deferredMaskReference, onRender]);
+  }, [photo.id, photo.url, photo.edits, edits, deferredEdits, before, maxDimension, maskReferenceEdits, deferredMaskReference, onRender]);
 
   if (error) return <div className="image-error" role="alert">无法显示照片<br /><small>{error}</small></div>;
   return <canvas ref={canvasRef} className={`photo-canvas ${className}`} role="img" aria-label={`${photo.name}${before ? ' 原图' : ' 编辑预览'}`} data-ready={ready} />;
