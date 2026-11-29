@@ -3,6 +3,7 @@ import { AlertCircle, Check, ChevronDown, Database, Download, HelpCircle, ImageP
 import type { Album, EditSettings, Module, PhotoRecord, Preset } from './types';
 import { useCatalog } from './hooks/useCatalog';
 import { usePhotoHistogram } from './hooks/usePhotoHistogram';
+import { useDevelopReference } from './hooks/useDevelopReference';
 import { defaultEdits, PRESETS } from './lib/defaults';
 import { editIntentKey, resolveEditPatch, type EditIntent } from './lib/edit-intent';
 import { loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
@@ -22,6 +23,7 @@ import { Modal } from './components/Controls';
 import { CatalogDialog } from './components/CatalogDialog';
 import { EditTransferDialog } from './components/EditTransferDialog';
 import { SmartCollectionDialog } from './components/SmartCollectionDialog';
+import { ReferencePhotoDialog } from './components/ReferencePhotoDialog';
 import './styles.css';
 
 const MODULES: { id: Module; name: string }[] = [
@@ -48,7 +50,7 @@ export default function App() {
   const [comparisonLayout, setComparisonLayout] = useState<ComparisonLayout>(() => window.matchMedia('(max-width: 760px)').matches ? 'top-bottom' : 'left-right');
   const [comparisonMode, setComparisonMode] = useState<ComparisonMode>('full');
   const [clipboard, setClipboard] = useState<Partial<EditSettings> | null>(null);
-  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | 'smart' | 'deleteSmart' | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | 'smart' | 'deleteSmart' | 'reference' | 'referenceCrop' | null>(null);
   const [editingSmartAlbum, setEditingSmartAlbum] = useState<Album | null>(null);
   const [toast, setToast] = useState('');
   const [sidebarHidden, setSidebarHidden] = useState(false);
@@ -58,9 +60,14 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [publicationScope, setPublicationScope] = useState<'collection' | 'selected'>('collection');
   const [autoSync, setAutoSync] = useState(false);
+  const [referenceBefore, setReferenceBefore] = useState(false);
+  const [deletingPhotos, setDeletingPhotos] = useState(false);
+  const deletingRef = useRef(false);
+  const reference = useDevelopReference({ photos, module, initialLayout: comparisonLayout, reconcile: !deletingPhotos });
   const autoRequest = useRef(0);
   const editGesture = useRef(0);
-  const { histogram, onRender: handleRender } = usePhotoHistogram(activePhoto, module !== 'develop' ? 300 : developView === 'before' && tool === 'adjust' ? 1400 : null, module === 'develop' ? `${developView}:${tool}` : module);
+  const showingBefore = developView === 'before' && tool === 'adjust' || developView === 'reference' && referenceBefore;
+  const { histogram, onRender: handleRender } = usePhotoHistogram(activePhoto, module !== 'develop' ? 300 : showingBefore ? 1400 : null, module === 'develop' ? `${developView}:${tool}:${developView === 'reference' && referenceBefore}` : module);
 
   const filteredPhotos = useMemo(() => filterPhotos(photos, filter, catalog.albums), [photos, filter, catalog.albums]);
   const effectiveIds = useMemo(() => { const visibleIds = new Set(filteredPhotos.map(photo => photo.id)); const ids = selectedIds.filter(id => visibleIds.has(id)); return ids.length ? ids : selectedId && visibleIds.has(selectedId) ? [selectedId] : []; }, [filteredPhotos, selectedIds, selectedId]);
@@ -97,6 +104,32 @@ export default function App() {
     setSelectedId(id);
   };
   const navigatePhoto = (direction: number) => { if (!filteredPhotos.length) return; const index = filteredPhotos.findIndex(photo => photo.id === selectedId); handleSelect(filteredPhotos[(index + direction + filteredPhotos.length) % filteredPhotos.length].id); };
+  const changeDevelopView = (view: DevelopView) => { setTool('adjust'); setDevelopView(view); setReferenceBefore(false); };
+  const enterReference = () => { if (activePhoto) { setModule('develop'); changeDevelopView('reference'); } };
+  const assignReference = (id: string) => {
+    if (!reference.setReference(id)) return false;
+    if (module === 'develop' && developView !== 'reference') enterReference();
+    return true;
+  };
+  const activateReferenceDrop = (id: string) => {
+    if (!filteredPhotos.some(photo => photo.id === id)) return;
+    if (effectiveIds.includes(id)) setSelectedId(id); else handleSelect(id);
+  };
+  const requestTool = (next: EditTool) => {
+    if (next === 'crop' && module === 'develop' && developView === 'reference') { setDialog('referenceCrop'); return; }
+    setTool(next); setModule('develop'); setReferenceBefore(false);
+    if (developView !== 'reference' || module !== 'develop') setDevelopView('after');
+  };
+  const removeSelectedPhotos = async () => {
+    if (deletingRef.current || !catalog.canWrite) return;
+    const targetIds = [...effectiveIds];
+    deletingRef.current = true; setDeletingPhotos(true);
+    try {
+      if (!await catalog.removePhotos(targetIds)) { setSelectedIds(targetIds); return; }
+      setSelectedIds([]); setDialog(null); notify('已从目录中移除照片');
+    } catch { setSelectedIds(targetIds); catalog.setError('移除照片失败，请重试。'); }
+    finally { deletingRef.current = false; setDeletingPhotos(false); }
+  };
   const updateFilter = (patch: Partial<LibraryFilter>) => { const next = { ...filter, ...patch }; setFilter(next); const filtered = filterPhotos(photos, next, catalog.albums); const visibleIds = new Set(filtered.map(photo => photo.id)); setSelectedIds(ids => ids.filter(id => visibleIds.has(id))); if (!filtered.some(photo => photo.id === selectedId)) { setSelectedId(filtered[0]?.id ?? null); setSelectedIds(filtered[0] ? [filtered[0].id] : []); } };
   const updateMetadata = (patch: Partial<PhotoRecord>) => { if (activePhoto) catalog.updatePhoto(activePhoto.id, patch); };
   const applyEdit = (patch: Partial<EditSettings>, label: string, intent?: EditIntent, discrete = false) => {
@@ -176,12 +209,16 @@ export default function App() {
         setLibraryView(({ g: 'grid', e: 'loupe', c: 'compare', n: 'survey' } as const)[key as 'g' | 'e' | 'c' | 'n']);
         setModule('library');
       }
-      else if (!command && key === 'd') { setModule('develop'); setDevelopView('after'); }
-      else if (!command && key === 'r') { setModule('develop'); setTool('crop'); setDevelopView('after'); }
-      else if (!command && key === 'q') { setModule('develop'); setTool('retouch'); setDevelopView('after'); }
+      else if (!command && event.shiftKey && key === 'r') { event.preventDefault(); if (!event.repeat) enterReference(); }
+      else if (!command && key === 'd') { setModule('develop'); changeDevelopView('after'); }
+      else if (!command && key === 'r') { event.preventDefault(); if (!event.repeat) requestTool('crop'); }
+      else if (!command && key === 'q') { requestTool('retouch'); }
       else if (!command && (key === 'y' || key === '\\')) {
         event.preventDefault();
-        if (!event.repeat && activePhoto) { setModule('develop'); setTool('adjust'); setDevelopView(value => key === 'y' ? value === 'compare' ? 'after' : 'compare' : value === 'before' ? 'after' : 'before'); }
+        if (!event.repeat && activePhoto) {
+          if (key === '\\' && module === 'develop' && developView === 'reference') setReferenceBefore(value => !value);
+          else { setModule('develop'); changeDevelopView(key === 'y' ? developView === 'compare' ? 'after' : 'compare' : developView === 'before' ? 'after' : 'before'); }
+        }
       }
       else if (!command && (module === 'library' || module === 'develop')) {
         if (key === 'arrowright') { event.preventDefault(); navigatePhoto(1); }
@@ -243,8 +280,12 @@ export default function App() {
         onSelectAll={() => setSelectedIds(filteredPhotos.map(photo => photo.id))}
         onClearFilter={() => updateFilter(INITIAL_FILTER)}
         onUndo={catalog.undo} onRedo={catalog.redo} canUndo={catalog.canUndo} canRedo={catalog.canRedo}
+        referenceId={reference.referenceId} onSetReference={assignReference} onOpenReference={enterReference}
       /> : module === 'develop' ? <DevelopWorkspace
-        photo={activePhoto} view={developView} onViewChange={view => { setTool('adjust'); setDevelopView(view); }}
+        photo={activePhoto} view={developView} onViewChange={changeDevelopView}
+        reference={{ photo: reference.referencePhoto, layout: reference.layout, locked: reference.locked, activeBefore: referenceBefore,
+          onLayoutChange: reference.setLayout, onLockedChange: reference.setLocked, onActiveBeforeChange: setReferenceBefore,
+          onChoose: () => setDialog('reference'), onClear: () => { reference.setReference(null); }, onAssign: assignReference, onActivate: activateReferenceDrop }}
         comparisonLayout={comparisonLayout} onComparisonLayoutChange={setComparisonLayout} canWrite={catalog.canWrite && !busy}
         comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode}
         onCopyAfterToBefore={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyAfterToBefore(activePhoto.id)) showBeforeComparison(); }}
@@ -262,7 +303,7 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
-        onTool={(value) => { setTool(value); setModule('develop'); setDevelopView('after'); }}
+        onTool={requestTool}
         retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}
         retouchSource={retouchSource} retouchSampling={retouchSampling} onRetouchSampling={setRetouchSampling}
         retouchId={retouchId} onRetouchSelect={setRetouchId}
@@ -275,7 +316,8 @@ export default function App() {
       />}
     </div>
     <Filmstrip photos={filteredPhotos} activeId={selectedId} selectedIds={effectiveIds} collectionName={collectionName} onSelect={handleSelect} onPrevious={() => navigatePhoto(-1)} onNext={() => navigatePhoto(1)} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onSync={syncSettings} onDelete={() => { if (catalog.canWrite) setDialog('delete'); }} onAddToAlbum={() => { if (catalog.canWrite) setDialog('album'); }}
-      autoSync={autoSync} showAutoSync={module === 'develop'} canEdit={catalog.canWrite && !busy} onAutoSync={setAutoSync} />
+      autoSync={autoSync} showAutoSync={module === 'develop'} canEdit={catalog.canWrite && !busy} onAutoSync={setAutoSync}
+      referenceId={reference.referenceId} onSetReference={isPublication ? undefined : assignReference} />
     <div className="app-statusbar"><span>CLASSIC <span className="muted">/ WEB 暗房</span></span><span className="status-privacy">照片在本地 · 创作由你掌控</span><span>{photos.length} 张照片<span className="muted"> · sRGB</span></span></div>
     {dialog === 'import' && <ImportDialog busy={busy} onClose={() => setDialog(null)} onFiles={(files) => void importFiles(files)} />}
     {dialog === 'export' && <ExportDialog selected={selectedPhotos} allPhotos={filteredPhotos} onClose={() => setDialog(null)} onDone={notify} />}
@@ -290,9 +332,11 @@ export default function App() {
     }} />}
     {dialog === 'deleteSmart' && editingSmartAlbum && <Modal title="删除智能收藏夹" onClose={() => setDialog(null)}><div className="modal-body"><p>删除智能收藏夹「{editingSmartAlbum.name}」及其规则？目录中的照片和调整会保留。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { if (catalog.removeSmartCollection(editingSmartAlbum.id)) { if (filter.collection === editingSmartAlbum.id) updateFilter(INITIAL_FILTER); setDialog(null); notify('已删除智能收藏夹'); } }}>确认删除智能收藏夹</button></footer></Modal>}
     {dialog === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
+    {dialog === 'reference' && <ReferencePhotoDialog photos={photos} referenceId={reference.referenceId} onSelect={assignReference} onClose={() => setDialog(null)} />}
+    {dialog === 'referenceCrop' && <Modal title="裁剪将退出参考视图" onClose={() => setDialog(null)}><div className="modal-body"><p>继续后将切换为单张照片，使用裁剪工具。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button primary" onClick={() => { setReferenceBefore(false); setDevelopView('after'); setTool('crop'); setDialog(null); }}>继续裁剪</button></footer></Modal>}
     {dialog === 'catalog' && <CatalogDialog photoCount={photos.length} albumCount={catalog.albums.length} presetCount={catalog.presets.length} onBackup={catalog.backupCatalog} onRestore={async file => { const result = await catalog.restoreCatalog(file); setFilter(INITIAL_FILTER); setSelectedIds([]); notify(`已恢复 ${result.photos} 张照片和 ${result.albums} 个收藏夹${result.presets ? `、${result.presets} 个预设` : ''}`); return result; }} onClose={() => setDialog(null)} />}
     {(dialog === 'copy' || dialog === 'sync') && activePhoto && <EditTransferDialog mode={dialog} sourceName={activePhoto.copyName ? `${activePhoto.name} · ${activePhoto.copyName}` : activePhoto.name} targetCount={effectiveIds.length - 1} onApply={transferSettings} onClose={() => setDialog(null)} />}
-    {dialog === 'delete' && <Modal title="从目录中移除照片" onClose={() => setDialog(null)}><div className="modal-body"><p>将从浏览器目录中移除所选的 {effectiveIds.length} 张照片及其编辑记录。</p><p className="muted">你设备上的源文件不会被删除。尚未导出的调整将在移除后丢失。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { void catalog.removePhotos(effectiveIds).then((removed) => { if (!removed) return; setSelectedIds([]); setDialog(null); notify('已从目录中移除照片'); }); }}>移除 {effectiveIds.length} 张照片</button></footer></Modal>}
+    {dialog === 'delete' && <Modal title="从目录中移除照片" onClose={() => setDialog(null)} closeDisabled={deletingPhotos}><div className="modal-body"><p>将从浏览器目录中移除所选的 {effectiveIds.length} 张照片及其编辑记录。</p><p className="muted">你设备上的源文件不会被删除。尚未导出的调整将在移除后丢失。</p></div><footer className="modal-footer"><button className="button" disabled={deletingPhotos} onClick={() => setDialog(null)}>取消</button><button className="button danger" disabled={deletingPhotos} onClick={() => void removeSelectedPhotos()}>{deletingPhotos ? '正在移除…' : `移除 ${effectiveIds.length} 张照片`}</button></footer></Modal>}
     {toast && <div className="toast" role="status"><Check size={15} />{toast}</div>}
     {dragging && <div className="drop-overlay"><ImagePlus size={44} /><h2>松开以导入照片</h2><p>原图将安全保存在当前浏览器</p></div>}
     {!ready && <div className="loading-overlay"><LoaderCircle size={26} className="spin" /><span>正在打开你的暗房…</span></div>}

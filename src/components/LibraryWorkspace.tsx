@@ -2,6 +2,7 @@ import { Flag, Search, SlidersHorizontal, ImagePlus, Check, X, Grid2X2, Image as
 import type { Photo, PhotoRecord } from '../types';
 import type { LibraryFilter } from '../lib/library';
 import { photoDisplayName } from '../lib/library';
+import { writePhotoDragData } from '../lib/photo-drag';
 import { Rating } from './Controls';
 import { PhotoCanvas } from './PhotoCanvas';
 import { COLOR_LABELS } from './Inspector';
@@ -9,6 +10,7 @@ import type { LibraryView } from '../lib/library-views';
 import { CompareWorkspace } from './CompareWorkspace';
 import { LoupeWorkspace, SurveyWorkspace } from './LibrarySelectionViews';
 import '../styles/library-views.css';
+import '../styles/reference-selection.css';
 
 interface Props {
   view: LibraryView;
@@ -30,9 +32,12 @@ interface Props {
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  referenceId?: string | null;
+  onSetReference?: (id: string) => void;
+  onOpenReference?: () => void;
 }
 
-export function LibraryWorkspace({ view, onView, photos, selectedIds, activeId, onSelect, onActivate, onSelectionChange, onOpen, filter, onFilter, onMetadata, onImport, onSelectAll, onClearFilter, onUndo, onRedo, canUndo, canRedo }: Props) {
+export function LibraryWorkspace({ view, onView, photos, selectedIds, activeId, onSelect, onActivate, onSelectionChange, onOpen, filter, onFilter, onMetadata, onImport, onSelectAll, onClearFilter, onUndo, onRedo, canUndo, canRedo, referenceId, onSetReference, onOpenReference }: Props) {
   const viewProps = { photos, selectedIds, activeId, onActivate, onSelectionChange, onMetadata };
   return <main className="library-workspace">
     <div className="workspace-heading"><div className="breadcrumb"><span>图库</span><span>/</span><strong>{photos.length} 张照片</strong></div><button className="text-button" onClick={onSelectAll}>全选</button></div>
@@ -41,12 +46,13 @@ export function LibraryWorkspace({ view, onView, photos, selectedIds, activeId, 
     <div className="library-view-toolbar"><div className="toolbar-group" role="group" aria-label="图库视图">{([{ id: 'grid', name: '网格视图', key: 'G', Icon: Grid2X2 }, { id: 'loupe', name: '单张视图', key: 'E', Icon: ImageIcon }, { id: 'compare', name: '比较视图', key: 'C', Icon: Columns2 }, { id: 'survey', name: '筛选视图', key: 'N', Icon: LayoutGrid }] as const).map(item => <button key={item.id} className={`button compact ${view === item.id ? 'active' : ''}`} aria-label={item.name} aria-pressed={view === item.id} title={`${item.name}（${item.key}）`} onClick={() => onView(item.id)}><item.Icon size={15} /><span>{item.name.slice(0, 2)}</span></button>)}</div><div className="toolbar-group">
       <button className="icon-button" aria-label="撤销" title="撤销（⌘ / Ctrl Z）" disabled={!canUndo} onClick={onUndo}><Undo2 size={15} /></button>
       <button className="icon-button" aria-label="重做" title="重做（⌘ / Ctrl Shift Z）" disabled={!canRedo} onClick={onRedo}><Redo2 size={15} /></button>
+      {onOpenReference && <button className="button compact" aria-label="在参考视图中打开" title="在参考视图中打开（Shift+R）" disabled={!activeId} onClick={onOpenReference}>参考视图</button>}
       {view !== 'grid' && <button className="button compact" disabled={!activeId} onClick={() => { if (activeId) onOpen(activeId); }}>修改照片</button>}
     </div></div>
     {view === 'grid' ? <div className="photo-grid" role="list" aria-label="照片图库">
       {photos.map((photo, index) => <article className={`photo-card ${selectedIds.includes(photo.id) ? 'selected' : ''} ${activeId === photo.id ? 'current' : ''}`} key={photo.id} role="listitem" style={photo.color !== 'none' ? { borderBottomColor: COLOR_LABELS.find(label => label.value === photo.color)?.color } : undefined}>
-        <div className="photo-card-heading"><span>{String(index + 1).padStart(2, '0')}</span><button className={`selection-check ${selectedIds.includes(photo.id) ? 'checked' : ''}`} aria-label={`选择 ${photoDisplayName(photo)}`} onClick={() => onSelect(photo.id, true, false)}>{selectedIds.includes(photo.id) && <Check size={10} />}</button></div>
-        <button className="photo-card-image" aria-label={`查看 ${photoDisplayName(photo)}`} onClick={(event) => {
+        <div className="photo-card-heading"><span>{String(index + 1).padStart(2, '0')}</span><div className="reference-card-actions">{onSetReference && <button className={`reference-card-action ${referenceId === photo.id ? 'active' : ''}`} aria-label={`设为参考照片：${photoDisplayName(photo)}`} aria-pressed={referenceId === photo.id} onClick={() => onSetReference(photo.id)}>参考</button>}<button className={`selection-check ${selectedIds.includes(photo.id) ? 'checked' : ''}`} aria-label={`选择 ${photoDisplayName(photo)}`} onClick={() => onSelect(photo.id, true, false)}>{selectedIds.includes(photo.id) && <Check size={10} />}</button></div></div>
+        <button className="photo-card-image" aria-label={`查看 ${photoDisplayName(photo)}`} draggable={!!onSetReference} onDragStart={event => { if (!onSetReference || !writePhotoDragData(event.dataTransfer, photo.id)) event.preventDefault(); }} onClick={(event) => {
           if (!event.metaKey && !event.ctrlKey && !event.shiftKey && selectedIds.includes(photo.id)) onActivate(photo.id);
           else onSelect(photo.id, event.metaKey || event.ctrlKey, event.shiftKey);
         }} onDoubleClick={() => onOpen(photo.id)} onKeyDown={(event) => { if (event.key === 'Enter') onOpen(photo.id); }}><PhotoCanvas photo={photo} maxDimension={400} /></button>

@@ -69,6 +69,20 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 describe('Library grid selection', () => {
+  it('sets a grid reference without changing the selected batch or active photo', async () => {
+    const onSetReference = vi.fn(); const onOpenReference = vi.fn();
+    await mount({ referenceId: 'c', onSetReference, onOpenReference });
+    await click('设为参考照片：c.jpg'); expect(onSetReference).toHaveBeenCalledExactlyOnceWith('c');
+    expect(button('设为参考照片：c.jpg').getAttribute('aria-pressed')).toBe('true');
+    expect(current).toEqual({ selectedIds: ['a', 'b'], activeId: 'a' }); expect(onActivate).not.toHaveBeenCalled(); expect(onSelect).not.toHaveBeenCalled();
+    await click('在参考视图中打开'); expect(onOpenReference).toHaveBeenCalledOnce(); expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('disables the Reference opener when there is no active photo', async () => {
+    const onOpenReference = vi.fn(); await mount({ activeId: null, onOpenReference });
+    expect(button('在参考视图中打开').disabled).toBe(true); await click('在参考视图中打开'); expect(onOpenReference).not.toHaveBeenCalled();
+  });
+
   it('activates an already-selected thumbnail without collapsing the selected group', async () => {
     await mount(); await click('查看 b.jpg');
     expect(onActivate).toHaveBeenCalledExactlyOnceWith('b'); expect(onSelect).not.toHaveBeenCalled();

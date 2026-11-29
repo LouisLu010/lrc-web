@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPhotoRecord } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { DEFAULT_RETOUCH_BRUSH } from '../lib/retouch';
+import { createLocalMask } from '../lib/local-masks';
 import type { Photo } from '../types';
-import type { PhotoCanvas } from './PhotoCanvas';
+import type { PhotoCanvas, PhotoRenderSource } from './PhotoCanvas';
 import { DevelopWorkspace } from './DevelopWorkspace';
+import type { DevelopReferenceControls } from './DevelopReferenceView';
 
 type Props = ComponentProps<typeof DevelopWorkspace>;
 type CanvasProps = ComponentProps<typeof PhotoCanvas>;
@@ -21,6 +23,8 @@ vi.mock('./PhotoCanvas', () => ({ PhotoCanvas: function PreviewCanvas(props: Can
 let root: Root;
 let container: HTMLDivElement;
 let props: Props;
+const frames = new Map<Element, (width: number, height: number) => void>();
+const captured = new Set<number>();
 function makePhoto(id = 'a'): Photo {
   return { ...createPhotoRecord({ id, name: `${id}.jpg`, blob: null, source: 'shared-source', thumbnail: '', width: 1200, height: 800, bytes: 1, mime: 'image/jpeg', importedAt: 1 }), url: 'shared-source', edits: { ...defaultEdits(), exposure: 2, crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 } } };
 }
@@ -28,11 +32,36 @@ async function render(patch: Partial<Props> = {}) { props = { ...props, ...patch
 function canvasProps(canvas: HTMLCanvasElement) { const result = rendered.get(Number(canvas.dataset.instance)); expect(result).toBeDefined(); return result!; }
 function canvases() { return [...container.querySelectorAll<HTMLCanvasElement>('canvas')]; }
 function button(label: string) { const target = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`); expect(target).not.toBeNull(); return target!; }
+function referenceControls(patch: Partial<DevelopReferenceControls> = {}): DevelopReferenceControls {
+  return { photo: makePhoto('reference'), layout: 'left-right', locked: false, activeBefore: false, onLayoutChange: vi.fn(), onLockedChange: vi.fn(), onActiveBeforeChange: vi.fn(), onChoose: vi.fn(), onClear: vi.fn(), onAssign: vi.fn(), onActivate: vi.fn(), ...patch };
+}
+function renderSource(value: CanvasProps): PhotoRenderSource {
+  const edits = value.edits ?? value.photo.edits;
+  return { photoId: value.photo.id, url: value.photo.url, baseEdits: value.photo.edits, edits, requestedEdits: edits, before: value.before ?? false, maskReferenceEdits: value.maskReferenceEdits, requestedMaskReferenceEdits: value.maskReferenceEdits };
+}
+async function report(canvas: HTMLCanvasElement, width: number, height: number, actual = renderSource(canvasProps(canvas)), callback = canvasProps(canvas).onRender!) {
+  canvas.width = width; canvas.height = height; await act(async () => callback(canvas, actual));
+}
+async function pointer(target: Element, type: string, clientX = 100, clientY = 100, options: PointerEventInit = {}) {
+  await act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 1, button: 0, clientX, clientY, ...options })));
+}
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('ResizeObserver', class { constructor(private callback: ResizeObserverCallback) {} observe(target: Element) { this.callback([{ target, contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver); } disconnect() {} });
-  container = document.createElement('div'); document.body.append(container); root = createRoot(container); instanceCount = 0; rendered.clear();
+  vi.stubGlobal('ResizeObserver', class {
+    private target: Element | null = null;
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.target = target;
+      const resize = (width: number, height: number) => this.callback([{ target, contentRect: { width, height } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      frames.set(target, resize); resize(target.classList.contains('reference-active-frame') ? 400 : 800, target.classList.contains('reference-active-frame') ? 300 : 600);
+    }
+    disconnect() { if (this.target) frames.delete(this.target); }
+  });
+  vi.spyOn(HTMLElement.prototype, 'setPointerCapture').mockImplementation(id => { captured.add(id); });
+  vi.spyOn(HTMLElement.prototype, 'hasPointerCapture').mockImplementation(id => captured.has(id));
+  vi.spyOn(HTMLElement.prototype, 'releasePointerCapture').mockImplementation(id => { captured.delete(id); });
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container); instanceCount = 0; rendered.clear(); frames.clear(); captured.clear();
   props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), comparisonMode: 'full', onComparisonModeChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), onCopyBeforeToAfter: vi.fn(), onSwapBeforeAfter: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -172,5 +201,148 @@ describe('Develop Before comparison', () => {
     await render({ photo: makePhoto('b') }); expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('1');
     await act(async () => button('放大照片').click()); await render({ tool: 'crop' }); expect(container.querySelector('.comparison')).toBeNull();
     await render({ tool: 'adjust' }); expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('1');
+  });
+});
+
+describe('Develop Reference workspace', () => {
+  it('enters Reference without invoking an edit and keeps its Before toggle local to Active', async () => {
+    const reference = referenceControls(); await render({ reference, view: 'after' });
+    await act(async () => button('参考视图').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('reference');
+    await render({ view: 'reference' });
+    expect(container.querySelector('[aria-label="左右参考视图"]')).not.toBeNull();
+    expect(button('参考视图').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.before-comparison-toolbar')).toBeNull();
+    expect(canvases().map(canvas => canvasProps(canvas).photo.id)).toEqual(['reference', 'a']);
+    await act(async () => button('仅修改前').click()); expect(reference.onActiveBeforeChange).toHaveBeenCalledExactlyOnceWith(true);
+    expect(props.onViewChange).toHaveBeenCalledTimes(1); expect(props.onEdit).not.toHaveBeenCalled(); expect(props.onMetadata).not.toHaveBeenCalled();
+    await render({ reference: { ...reference, activeBefore: true } });
+    await act(async () => button('仅修改前').click()); expect(reference.onActiveBeforeChange).toHaveBeenLastCalledWith(false);
+    await act(async () => button('修改前后对比').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
+    await act(async () => button('单张视图').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('after');
+  });
+
+  it('retains the Reference canvas and viewport when Active changes, and resets only a replaced Reference', async () => {
+    await render({ reference: referenceControls(), view: 'reference' });
+    const originalReference = canvases()[0]; const originalActive = canvases()[1];
+    await act(async () => button('放大参考照片').click()); await act(async () => button('放大当前照片').click());
+    expect(container.querySelector('.reference-photo-frame')!.getAttribute('data-zoom')).toBe('1.5');
+    expect(container.querySelector('.image-positioner')!.getAttribute('data-zoom')).toBe('1.5');
+    await render({ photo: makePhoto('b') });
+    expect(canvases()[0]).toBe(originalReference); expect(canvases()[1]).not.toBe(originalActive);
+    expect(container.querySelector('.reference-photo-frame')!.getAttribute('data-zoom')).toBe('1.5');
+    expect(container.querySelector('.image-positioner')!.getAttribute('data-zoom')).toBe('1');
+    await act(async () => button('放大当前照片').click()); const currentActive = canvases()[1];
+    await render({ reference: { ...props.reference!, photo: makePhoto('new-reference') } });
+    expect(canvases()[0]).not.toBe(originalReference); expect(canvases()[1]).toBe(currentActive);
+    expect(container.querySelector('.reference-photo-frame')!.getAttribute('data-zoom')).toBe('1');
+    expect(container.querySelector('.image-positioner')!.getAttribute('data-zoom')).toBe('1.5');
+  });
+
+  it('measures the Active pane, follows its actual output ratio and reconnects measurement after leaving Reference', async () => {
+    await render({ reference: referenceControls(), view: 'reference' });
+    const positioner = container.querySelector<HTMLDivElement>('.image-positioner')!;
+    expect(positioner.style.width).toBe('380px');
+    const frame = container.querySelector<HTMLDivElement>('.reference-active-frame')!;
+    expect(frames.has(frame)).toBe(true); expect(frames.has(container.querySelector('.photo-stage')!)).toBe(false);
+    await report(canvases()[1], 100, 400); expect(positioner.style.width).toBe('70px'); expect(parseFloat(positioner.style.aspectRatio)).toBe(0.25);
+    await act(async () => frames.get(frame)!(220, 220)); expect(positioner.style.width).toBe('50px');
+    await render({ view: 'after' });
+    expect(frames.has(frame)).toBe(false); expect(frames.has(container.querySelector('.photo-stage')!)).toBe(true);
+    expect(container.querySelector<HTMLDivElement>('.image-positioner')!.style.width).toBe('760px');
+  });
+
+  it.each([false, true])('keeps %s custom Before pixels and all Reference pixels out of the After histogram', async custom => {
+    const beforeSettings = custom ? { ...defaultEdits(), exposure: -3, rotation: 90 } : undefined;
+    await render({ photo: { ...props.photo!, beforeSettings }, view: 'reference', reference: referenceControls({ activeBefore: true }) });
+    const referenceCanvas = canvases()[0]; const activeCanvas = canvases()[1]; const preview = canvasProps(activeCanvas);
+    expect(preview.edits).toBe(beforeSettings ?? props.photo!.edits); expect(preview.before).toBe(!custom);
+    expect(container.querySelector('[aria-label="当前照片：修改前"]')).not.toBeNull();
+    await report(referenceCanvas, 1000, 100); await report(activeCanvas, 100, 400);
+    expect(props.onRender).not.toHaveBeenCalled(); expect(parseFloat(container.querySelector<HTMLDivElement>('.image-positioner')!.style.aspectRatio)).toBe(0.25);
+    await act(async () => button('放大当前照片').click()); expect(container.querySelector('.image-positioner')!.getAttribute('data-zoom')).toBe('1.5');
+    await render({ reference: { ...props.reference!, activeBefore: false } });
+    await report(canvases()[1], 200, 100); expect(props.onRender).toHaveBeenCalledOnce();
+    expect(canvasProps(canvases()[1]).edits).toBe(props.photo!.edits); expect(canvasProps(canvases()[1]).before).toBeUndefined();
+  });
+
+  it('rejects stale Active callbacks, mismatched render settings and callbacks from before a view change', async () => {
+    await render({ reference: referenceControls(), view: 'reference' });
+    const old = canvasProps(canvases()[1]); const original = canvases()[1];
+    await render({ photo: makePhoto('b') }); const current = canvases()[1]; const actual = renderSource(canvasProps(current));
+    await report(original, 100, 1000, renderSource(old), old.onRender!);
+    for (const patch of [{ photoId: 'a' }, { url: 'old' }, { baseEdits: defaultEdits() }, { edits: defaultEdits() }, { requestedEdits: defaultEdits() }, { before: true }, { maskReferenceEdits: defaultEdits() }, { requestedMaskReferenceEdits: defaultEdits() }]) {
+      await report(current, 100, 1000, { ...actual, ...patch });
+    }
+    await report(current, 0, 100); expect(props.onRender).not.toHaveBeenCalled();
+    await report(current, 300, 100); expect(props.onRender).toHaveBeenCalledOnce();
+    const previous = canvasProps(current); await render({ view: 'after' });
+    await report(current, 100, 1000, actual, previous.onRender!); expect(props.onRender).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Active zoom and its render callback stable through direction changes and reference edits', async () => {
+    await render({ reference: referenceControls(), view: 'reference' });
+    const originals = canvases(); const callback = canvasProps(originals[1]).onRender;
+    await act(async () => button('放大当前照片').click());
+    await render({ reference: { ...props.reference!, layout: 'top-bottom' } });
+    expect(container.querySelector('[aria-label="上下参考视图"]')).not.toBeNull(); expect(canvases()).toEqual(originals);
+    expect(container.querySelector('.image-positioner')!.getAttribute('data-zoom')).toBe('1.5'); expect(canvasProps(canvases()[1]).onRender).toBe(callback);
+    const reference = props.reference!.photo!;
+    await render({ reference: { ...props.reference!, photo: { ...reference, edits: { ...reference.edits, exposure: 3 } } } });
+    expect(canvasProps(canvases()[0]).photo.edits.exposure).toBe(3); expect(canvases()[1]).toBe(originals[1]); expect(canvasProps(canvases()[1]).onRender).toBe(callback);
+  });
+
+  it('keeps retouch on Active in Reference, uses the same edit path, and hides its overlay during Before', async () => {
+    await render({ reference: referenceControls(), view: 'reference', tool: 'retouch', retouchSource: { x: 0.1, y: 0.2 } });
+    expect(canvases()).toHaveLength(2);
+    const overlay = container.querySelector<HTMLDivElement>('.retouch-overlay')!;
+    expect(overlay.closest('.reference-active-pane')).not.toBeNull(); expect(container.querySelector('.reference-photo-pane .retouch-overlay')).toBeNull();
+    expect(canvasProps(canvases()[1]).edits!.crop).toBeNull(); expect(canvasProps(canvases()[1]).edits!.masks).toEqual([]);
+    expect(button('放大当前照片').disabled).toBe(true); expect(button('放大参考照片').disabled).toBe(false);
+    vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30, width: 200, height: 100 } as DOMRect);
+    await pointer(overlay, 'pointerdown', 60, 60); await pointer(overlay, 'pointermove', 100, 80); await pointer(overlay, 'pointerup', 100, 80);
+    expect(props.onEdit).toHaveBeenCalledOnce();
+    const [patch, , intent] = vi.mocked(props.onEdit).mock.calls[0];
+    expect(patch.retouches![0].points[0]).toEqual({ x: 0.2, y: 0.3 }); expect(intent).toMatchObject({ kind: 'retouch-add' });
+    await render({ reference: { ...props.reference!, activeBefore: true } }); expect(container.querySelector('.retouch-overlay')).toBeNull();
+    expect(canvasProps(canvases()[1]).edits).toBe(props.photo!.edits);
+    await render({ reference: { ...props.reference!, activeBefore: false } }); expect(container.querySelectorAll('.retouch-overlay')).toHaveLength(1);
+    const done = [...container.querySelectorAll('button')].find(item => item.textContent === '完成修复')!;
+    await act(async () => done.click()); expect(props.onToolDone).toHaveBeenCalledOnce(); expect(props.onViewChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps mask strokes in Active pane coordinates and hides the overlay during Before', async () => {
+    const mask = createLocalMask('brush'); const photo = { ...props.photo!, edits: { ...props.photo!.edits, masks: [mask] } };
+    await render({ photo, reference: referenceControls(), view: 'reference', tool: 'mask', maskId: mask.id });
+    const preview = canvasProps(canvases()[1]); expect(preview.maskReferenceEdits).toBe(photo.edits); expect(preview.edits!.crop).toBeNull();
+    const overlay = container.querySelector<HTMLDivElement>('[aria-label="局部蒙版绘制区域"]')!;
+    expect(overlay.closest('.reference-active-pane')).not.toBeNull(); expect(container.querySelector('.reference-photo-pane .mask-overlay')).toBeNull();
+    vi.spyOn(overlay, 'getBoundingClientRect').mockReturnValue({ left: 20, top: 30, width: 200, height: 100 } as DOMRect);
+    await pointer(overlay, 'pointerdown', 60, 60); await pointer(overlay, 'pointermove', 100, 80); await pointer(overlay, 'pointerup', 100, 80);
+    expect(props.onEdit).toHaveBeenCalledOnce(); const [patch, , intent] = vi.mocked(props.onEdit).mock.calls[0];
+    expect(patch.masks![0].strokes![0].points[0]).toEqual({ x: 0.2, y: 0.3 }); expect(intent).toMatchObject({ kind: 'mask-stroke', source: mask });
+    await render({ reference: { ...props.reference!, activeBefore: true } });
+    expect(container.querySelector('[aria-label="局部蒙版绘制区域"]')).toBeNull(); expect(canvasProps(canvases()[1]).maskReferenceEdits).toBeUndefined();
+    await report(canvases()[1], 200, 100); expect(props.onRender).not.toHaveBeenCalled();
+  });
+
+  it.each(['layout', 'size', 'aspect', 'before', 'tool', 'photo'] as const)('releases Active pan capture when %s changes without moving Reference', async change => {
+    await render({ reference: referenceControls(), view: 'reference' }); await act(async () => button('放大当前照片').click());
+    const target = container.querySelector<HTMLDivElement>('.image-positioner')!;
+    await pointer(target, 'pointerdown'); expect(captured.size).toBe(1);
+    if (change === 'layout') await render({ reference: { ...props.reference!, layout: 'top-bottom' } });
+    if (change === 'size') await act(async () => frames.get(container.querySelector('.reference-active-frame')!)!(300, 200));
+    if (change === 'aspect') await report(canvases()[1], 100, 500);
+    if (change === 'before') await render({ reference: { ...props.reference!, activeBefore: true } });
+    if (change === 'tool') await render({ tool: 'retouch' });
+    if (change === 'photo') await render({ photo: makePhoto('next') });
+    expect(captured.size).toBe(0); expect(container.querySelector('.reference-photo-frame')!.getAttribute('data-pan-x')).toBe('0');
+  });
+
+  it('falls back to a single editing image for crop and supports read-only or empty reference slots', async () => {
+    const reference = referenceControls({ photo: null }); await render({ reference, view: 'reference', canWrite: false });
+    expect(canvases()).toHaveLength(1); expect(button('选择参考照片').disabled).toBe(false); expect(button('清除参考照片').disabled).toBe(true);
+    await act(async () => button('选择参考照片').click()); expect(reference.onChoose).toHaveBeenCalledOnce();
+    await render({ tool: 'crop' }); expect(container.querySelector('.reference-pair')).toBeNull(); expect(container.querySelector('.crop-outline')).not.toBeNull();
+    await render({ photo: null, tool: 'adjust' }); expect(container.querySelector('.empty-workspace')).not.toBeNull(); expect(button('参考视图').disabled).toBe(true);
   });
 });

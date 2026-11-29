@@ -56,6 +56,6 @@ export function AlbumDialog({ albums, count, onClose, onCreate, onAdd }: { album
 }
 
 export function HelpDialog({ onClose }: { onClose: () => void }) {
-  const shortcuts = [['G', '图库网格'], ['E', '图库单张视图'], ['C', '照片间比较'], ['N', '多图筛选视图'], ['D', '修改照片'], ['R', '裁剪工具'], ['Q', '修复与仿制画笔'], ['Alt + 点击', '修复画笔取样'], ['Y', '修改前后完整对比'], ['\\', '仅修改前 / 修改后'], ['← / →', '上一张 / 下一张；比较时切换候选'], ['0 – 5', '设置星级'], ['P / X / U', '留用 / 排除 / 取消标记'], ['⌘ / Ctrl + Z', '撤销'], ['⌘ / Ctrl + Shift + Z', '重做'], ['⌘ / Ctrl + C / V', '复制 / 粘贴调整'], ['Tab', '在界面控件之间切换']];
+  const shortcuts = [['G', '图库网格'], ['E', '图库单张视图'], ['C', '照片间比较'], ['N', '多图筛选视图'], ['D', '修改照片单张视图'], ['Shift + R', '修改模块参考视图'], ['R', '裁剪工具'], ['Q', '修复与仿制画笔'], ['Alt + 点击', '修复画笔取样'], ['Y', '修改前后完整对比'], ['\\', '仅修改前 / 修改后；参考视图中切换活动照片'], ['← / →', '上一张 / 下一张；比较时切换候选'], ['0 – 5', '设置星级'], ['P / X / U', '留用 / 排除 / 取消标记'], ['⌘ / Ctrl + Z', '撤销'], ['⌘ / Ctrl + Shift + Z', '重做'], ['⌘ / Ctrl + C / V', '复制 / 粘贴调整'], ['Tab', '在界面控件之间切换']];
   return <Modal title="使用帮助" onClose={onClose}><div className="modal-body"><div className="help-title"><Keyboard size={20} /><h3>让创作更顺手</h3></div><div className="shortcut-list">{shortcuts.map(([key, label]) => <div key={key}><span>{label}</span><kbd>{key}</kbd></div>)}</div><div className="help-about"><h3>Classic · Web 暗房</h3><p>独立开发的浏览器照片工作台，借鉴 Lightroom Classic 的操作流程，与 Adobe 无隶属关系。</p><p>支持常用图片与 LibRaw 可解码的 RAW / DNG。RAW 原件保留在本地，完整传感器解码后使用 8-bit sRGB 派生图编辑与导出。暂不支持 Adobe 配置文件 / 目录兼容、AI 降噪与移除、镜头数据库校正、HDR / 全景合成、印刷 ICC 软打样。画册与打印使用浏览器打印为 PDF。</p></div></div></Modal>;
 }
