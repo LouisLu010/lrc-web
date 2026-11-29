@@ -135,6 +135,19 @@ describe('Develop Reference app integration', () => {
     expect(controls().layout).toBe('top-bottom'); expect(controls().locked).toBe(true); expect(catalog.editPhotos).not.toHaveBeenCalled();
   });
 
+  it('routes preview color readings to the inspector without catalog writes and preserves a stable consumer', async () => {
+    await render(); expect(inspector.colorReadout).toBeUndefined();
+    await act(async () => filmstrip.onSetReference!('b'));
+    const publish = develop.onColorReadout!;
+    const readout = { reference: { r: 255, g: 0, b: 0 }, active: { r: 0, g: 255, b: 0 }, hovered: 'reference' as const, matched: true };
+    await act(async () => publish(readout));
+    expect(inspector.colorReadout).toEqual({ value: readout, activeBefore: false, enabled: true }); expect(develop.onColorReadout).toBe(publish);
+    await key('\\'); expect(inspector.colorReadout?.activeBefore).toBe(true);
+    await key('q'); expect(inspector.colorReadout?.enabled).toBe(false); expect(inspector.colorReadout?.activeBefore).toBe(false);
+    await act(async () => publish(null)); expect(inspector.colorReadout?.value).toBeNull();
+    await key('d'); expect(inspector.colorReadout).toBeUndefined(); expect(catalog.editPhotos).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('waits for deletion outcome before clearing Reference and blocks duplicate deletion: saved=%s', async saved => {
     const original = catalog.photos;
     let resolve!: (value: boolean) => void;

@@ -1,6 +1,7 @@
 import { memo, useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { EditSettings, Photo } from '../types';
 import { loadImage, renderPhoto } from '../lib/image-engine';
+import { getRenderGeometry } from '../lib/render-geometry';
 
 export interface PhotoRenderSource {
   photoId: string;
@@ -11,6 +12,7 @@ export interface PhotoRenderSource {
   before: boolean;
   requestedMaskReferenceEdits?: EditSettings;
   maskReferenceEdits?: EditSettings;
+  fullOutputSize?: { width: number; height: number };
 }
 
 export type PhotoRenderHandler = (canvas: HTMLCanvasElement, source: PhotoRenderSource) => void;
@@ -48,7 +50,8 @@ export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edit
           canvas.height = rendered.height;
           canvas.getContext('2d')?.drawImage(rendered, 0, 0);
           setReady(true);
-          onRender?.(canvas, { photoId: photo.id, url: photo.url, baseEdits: photo.edits, requestedEdits: edits, edits: deferredEdits, before, requestedMaskReferenceEdits: maskReferenceEdits, maskReferenceEdits: deferredMaskReference });
+          const { width, height } = getRenderGeometry(image.naturalWidth, image.naturalHeight, deferredEdits, 0);
+          onRender?.(canvas, { photoId: photo.id, url: photo.url, baseEdits: photo.edits, requestedEdits: edits, edits: deferredEdits, before, requestedMaskReferenceEdits: maskReferenceEdits, maskReferenceEdits: deferredMaskReference, fullOutputSize: { width, height } });
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : 'Image rendering failed.');
         }

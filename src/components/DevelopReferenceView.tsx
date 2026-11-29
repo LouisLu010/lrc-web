@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type RefCallback } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent, type ReactNode, type RefCallback } from 'react';
 import { Columns2, ImagePlus, LockKeyhole, Minus, Plus, Rows2, UnlockKeyhole, X } from 'lucide-react';
 import type { Photo } from '../types';
 import type { ComparisonLayout } from '../lib/develop-comparison';
@@ -6,6 +6,8 @@ import { FIT_VIEWPORT, fitPhotoSize, normalizeViewport, panLimits, type PhotoVie
 import { photoDisplayName } from '../lib/library';
 import { PHOTO_DRAG_TYPE, readDraggedPhotoId } from '../lib/photo-drag';
 import { usePhotoPan } from '../hooks/usePhotoPan';
+import type { ReferenceSide } from '../hooks/useReferenceColor';
+import type { ReferencePoint } from '../lib/reference-color';
 import { PhotoCanvas, type PhotoRenderHandler } from './PhotoCanvas';
 import '../styles/develop-reference.css';
 
@@ -23,14 +25,26 @@ export interface DevelopReferenceControls {
   onActivate: (id: string) => void;
 }
 
-interface Props {
+interface ColorHandlers {
+  onReferenceRender?: PhotoRenderHandler;
+  onColorPointerMove?: (side: ReferenceSide, pointer: ReferencePoint, frame: HTMLElement) => void;
+  onClearColorReadout?: () => void;
+}
+
+interface Props extends ColorHandlers {
   reference: DevelopReferenceControls;
   activePhoto: Photo;
   activeFrameRef: RefCallback<HTMLDivElement>;
   activeViewport: PhotoViewport;
   onActiveViewportChange: (viewport: PhotoViewport) => void;
   activeZoomEnabled: boolean;
+  activePanning?: boolean;
   children: ReactNode;
+}
+
+function samplePointer(event: PointerEvent<HTMLDivElement>, side: ReferenceSide, panning: boolean, onMove: ColorHandlers['onColorPointerMove'], clear: ColorHandlers['onClearColorReadout']) {
+  if (!event.isPrimary || event.buttons !== 0 || panning) { clear?.(); return; }
+  onMove?.(side, { x: event.clientX, y: event.clientY }, event.currentTarget);
 }
 
 function isPhotoDrag(transfer: DataTransfer) {
@@ -62,7 +76,7 @@ function ZoomControls({ label, viewport, onChange, disabled = false }: { label: 
   </div>;
 }
 
-function ReferencePhotoPane({ photo, layout }: { photo: Photo; layout: ComparisonLayout }) {
+function ReferencePhotoPane({ photo, layout, onReferenceRender, onColorPointerMove, onClearColorReadout }: { photo: Photo; layout: ComparisonLayout } & ColorHandlers) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 400, height: 300 });
   const [viewport, setViewport] = useState(FIT_VIEWPORT);
@@ -75,11 +89,12 @@ function ReferencePhotoPane({ photo, layout }: { photo: Photo; layout: Compariso
     if (!frameRef.current) return;
     const observer = new ResizeObserver(([entry]) => {
       const width = Math.max(1, entry.contentRect.width - 20); const height = Math.max(1, entry.contentRect.height - 20);
+      onClearColorReadout?.();
       setFrame(current => current.width === width && current.height === height ? current : { width, height });
     });
     observer.observe(frameRef.current);
     return () => observer.disconnect();
-  }, []);
+  }, [onClearColorReadout]);
   const onRender = useCallback<PhotoRenderHandler>((canvas, actual) => {
     if (activeSource.current !== source || actual.photoId !== source.photoId || actual.url !== source.url
       || actual.baseEdits !== source.edits || actual.edits !== source.edits || actual.requestedEdits !== source.edits
@@ -87,16 +102,18 @@ function ReferencePhotoPane({ photo, layout }: { photo: Photo; layout: Compariso
       || canvas.width <= 0 || canvas.height <= 0) return;
     const aspect = canvas.width / canvas.height;
     setRendered(current => current?.source === source && current.aspect === aspect ? current : { source, aspect });
-  }, [source]);
+    onReferenceRender?.(canvas, actual);
+  }, [source, onReferenceRender]);
   const aspect = rendered?.source === source ? rendered.aspect : photo.width / Math.max(1, photo.height);
   const image = fitPhotoSize(aspect, frame);
   const limits = panLimits(image, frame, viewport.zoom);
   const pan = usePhotoPan({ enabled: true, resetKey: `${photo.id}:${photo.url}:${layout}:${frame.width}:${frame.height}:${aspect}`, viewport, imageSize: image, stageSize: frame, onChange: setViewport });
+  useLayoutEffect(() => { onClearColorReadout?.(); }, [layout, viewport.zoom, viewport.x, viewport.y, aspect, onClearColorReadout]);
   return <>
     <div className="reference-pane-heading"><div className="reference-pane-name"><strong>参考照片</strong><span title={photoDisplayName(photo)}>{photoDisplayName(photo)}</span></div><ZoomControls label="参考照片" viewport={viewport} onChange={setViewport} /></div>
     <div className={`reference-photo-frame ${viewport.zoom > 1 ? 'can-pan' : ''} ${pan.dragging ? 'is-panning' : ''}`} ref={frameRef}
       aria-label="参考照片预览" data-photo-id={photo.id} data-zoom={viewport.zoom} data-pan-x={viewport.x} data-pan-y={viewport.y}
-      onPointerDown={event => { if (event.isPrimary) pan.onPointerDown(event); }} onPointerMove={pan.onPointerMove}
+      onPointerDown={event => { if (event.isPrimary) pan.onPointerDown(event); }} onPointerMove={event => { pan.onPointerMove(event); samplePointer(event, 'reference', pan.dragging, onColorPointerMove, onClearColorReadout); }} onPointerLeave={onClearColorReadout}
       onPointerUp={pan.onPointerUp} onPointerCancel={pan.onPointerCancel} onLostPointerCapture={pan.onLostPointerCapture}>
       <div className="reference-photo-positioner" style={{ width: image.width * viewport.zoom, height: image.height * viewport.zoom, transform: `translate(${viewport.x * limits.x}px, ${viewport.y * limits.y}px)` }}>
         <PhotoCanvas key={`${photo.id}:${photo.url}`} photo={photo} onRender={onRender} />
@@ -105,18 +122,20 @@ function ReferencePhotoPane({ photo, layout }: { photo: Photo; layout: Compariso
   </>;
 }
 
-export function DevelopReferenceView({ reference, activePhoto, activeFrameRef, activeViewport, onActiveViewportChange, activeZoomEnabled, children }: Props) {
-  return <div className="reference-workspace">
-    <div className={`reference-pair reference-${reference.layout}`} role="region" tabIndex={0} aria-label={reference.layout === 'left-right' ? '左右参考视图' : '上下参考视图'}>
+export function DevelopReferenceView({ reference, activePhoto, activeFrameRef, activeViewport, onActiveViewportChange, activeZoomEnabled, activePanning = false, onReferenceRender, onColorPointerMove, onClearColorReadout, children }: Props) {
+  return <div className="reference-workspace" onClickCapture={onClearColorReadout}>
+    <div className={`reference-pair reference-${reference.layout}`} role="region" tabIndex={0} aria-label={reference.layout === 'left-right' ? '左右参考视图' : '上下参考视图'}
+      onPointerDownCapture={onClearColorReadout} onPointerCancelCapture={onClearColorReadout} onLostPointerCaptureCapture={onClearColorReadout}
+      onScroll={onClearColorReadout} onDragStartCapture={onClearColorReadout} onDragOverCapture={onClearColorReadout} onDropCapture={onClearColorReadout}>
       <section className="reference-photo-pane" aria-label="固定参考照片" onDragOver={dragOver} onDrop={event => dropPhoto(event, reference.onAssign)}>
-        {reference.photo ? <ReferencePhotoPane key={reference.photo.id} photo={reference.photo} layout={reference.layout} /> : <>
+        {reference.photo ? <ReferencePhotoPane key={reference.photo.id} photo={reference.photo} layout={reference.layout} onReferenceRender={onReferenceRender} onColorPointerMove={onColorPointerMove} onClearColorReadout={onClearColorReadout} /> : <>
           <div className="reference-pane-heading"><strong>参考照片</strong></div>
           <div className="reference-empty"><ImagePlus size={28} strokeWidth={1.3} /><p>选择一张参考照片，或从胶片带拖到这里。</p><button className="button compact" onClick={reference.onChoose}>添加参考照片</button></div>
         </>}
       </section>
       <section className="reference-active-pane" aria-label={reference.activeBefore ? '当前照片：修改前' : '当前照片：修改后'} onDragOver={dragOver} onDrop={event => dropPhoto(event, reference.onActivate)}>
         <div className="reference-pane-heading"><div className="reference-pane-name"><strong>{reference.activeBefore ? '当前照片 · 修改前' : '当前照片'}</strong><span title={photoDisplayName(activePhoto)}>{photoDisplayName(activePhoto)}</span></div><ZoomControls label="当前照片" viewport={activeViewport} onChange={onActiveViewportChange} disabled={!activeZoomEnabled} /></div>
-        <div className="reference-active-frame" ref={activeFrameRef}>{children}</div>
+        <div className="reference-active-frame" ref={activeFrameRef} onPointerMove={event => samplePointer(event, 'active', activePanning, onColorPointerMove, onClearColorReadout)} onPointerLeave={onClearColorReadout}>{children}</div>
       </section>
     </div>
     <div className="reference-options" aria-label="参考视图选项">

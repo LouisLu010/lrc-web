@@ -4,6 +4,7 @@ import type { Album, EditSettings, Module, PhotoRecord, Preset } from './types';
 import { useCatalog } from './hooks/useCatalog';
 import { usePhotoHistogram } from './hooks/usePhotoHistogram';
 import { useDevelopReference } from './hooks/useDevelopReference';
+import type { ReferenceColorReadout } from './hooks/useReferenceColor';
 import { defaultEdits, PRESETS } from './lib/defaults';
 import { editIntentKey, resolveEditPatch, type EditIntent } from './lib/edit-intent';
 import { loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
@@ -61,6 +62,7 @@ export default function App() {
   const [publicationScope, setPublicationScope] = useState<'collection' | 'selected'>('collection');
   const [autoSync, setAutoSync] = useState(false);
   const [referenceBefore, setReferenceBefore] = useState(false);
+  const [referenceReadout, setReferenceReadout] = useState<ReferenceColorReadout | null>(null);
   const [deletingPhotos, setDeletingPhotos] = useState(false);
   const deletingRef = useRef(false);
   const reference = useDevelopReference({ photos, module, initialLayout: comparisonLayout, reconcile: !deletingPhotos });
@@ -283,6 +285,7 @@ export default function App() {
         referenceId={reference.referenceId} onSetReference={assignReference} onOpenReference={enterReference}
       /> : module === 'develop' ? <DevelopWorkspace
         photo={activePhoto} view={developView} onViewChange={changeDevelopView}
+        onColorReadout={setReferenceReadout}
         reference={{ photo: reference.referencePhoto, layout: reference.layout, locked: reference.locked, activeBefore: referenceBefore,
           onLayoutChange: reference.setLayout, onLockedChange: reference.setLocked, onActiveBeforeChange: setReferenceBefore,
           onChoose: () => setDialog('reference'), onClear: () => { reference.setReference(null); }, onAssign: assignReference, onActivate: activateReferenceDrop }}
@@ -303,6 +306,7 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
+        colorReadout={module === 'develop' && developView === 'reference' && activePhoto ? { value: referenceReadout, activeBefore: referenceBefore, enabled: tool === 'adjust' } : undefined}
         onTool={requestTool}
         retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}
         retouchSource={retouchSource} retouchSampling={retouchSampling} onRetouchSampling={setRetouchSampling}

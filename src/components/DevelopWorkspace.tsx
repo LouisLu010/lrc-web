@@ -14,6 +14,7 @@ import { defaultPerspective } from '../lib/perspective';
 import { photoDisplayName } from '../lib/library';
 import { FIT_VIEWPORT, normalizeViewport, panLimits } from '../lib/library-views';
 import { usePhotoPan } from '../hooks/usePhotoPan';
+import { useReferenceColor, type ReferenceColorReadout } from '../hooks/useReferenceColor';
 import type { EditIntent } from '../lib/edit-intent';
 import type { ComparisonLayout, ComparisonMode } from '../lib/develop-comparison';
 import '../styles/library-views.css';
@@ -42,6 +43,7 @@ interface Props {
   onEdit: (patch: Partial<EditSettings>, label: string, intent?: EditIntent) => void;
   onMetadata: (patch: Partial<PhotoRecord>) => void;
   onRender: PhotoRenderHandler;
+  onColorReadout?: (readout: ReferenceColorReadout | null) => void;
   onGrid: () => void;
   onImport: () => void;
   onUndo: () => void;
@@ -58,7 +60,7 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function DevelopWorkspace({ photo, view, onViewChange, reference, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, onSwapBeforeAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
+export function DevelopWorkspace({ photo, view, onViewChange, reference, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, onSwapBeforeAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onColorReadout, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
   const [viewport, setViewport] = useState(FIT_VIEWPORT);
   const [comparisonViewport, setComparisonViewport] = useState(FIT_VIEWPORT);
   const zoom = viewport.zoom;
@@ -89,6 +91,13 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
     photoId: photo.id, url: photo.url, baseEdits: photo.edits, edits: previewEdits!,
     before: referenceBefore && !photo.beforeSettings, maskReferenceEdits,
   } : null, [photo?.id, photo?.url, photo?.edits, previewEdits, referenceMode, referenceBefore, photo?.beforeSettings, maskReferenceEdits]);
+  const referencePhoto = referenceMode ? reference.photo : null;
+  const fixedReferenceSource = useMemo(() => referencePhoto ? {
+    photoId: referencePhoto.id, url: referencePhoto.url, baseEdits: referencePhoto.edits, edits: referencePhoto.edits, before: false,
+  } : null, [referencePhoto?.id, referencePhoto?.url, referencePhoto?.edits]);
+  const { onReferenceRender: onReferenceColorRender, onActiveRender: onActiveColorRender, onPointerMove: onColorPointerMove, clear: clearColorReadout } = useReferenceColor({
+    reference: fixedReferenceSource, active: referenceSource, enabled: referenceMode && tool === 'adjust', onReadout: onColorReadout,
+  });
   const activeReferenceSource = useRef(referenceSource);
   const [referenceAspect, setReferenceAspect] = useState<{ source: typeof referenceSource; aspect: number } | null>(null);
   useLayoutEffect(() => { activeReferenceSource.current = referenceSource; return () => { activeReferenceSource.current = null; }; }, [referenceSource]);
@@ -100,8 +109,9 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
       || canvas.width <= 0 || canvas.height <= 0) return;
     const ratio = canvas.width / canvas.height;
     setReferenceAspect(current => current?.source === referenceSource && current.aspect === ratio ? current : { source: referenceSource, aspect: ratio });
+    onActiveColorRender(canvas, actual);
     if (!referenceBefore) onRender(canvas, actual);
-  }, [referenceSource, referenceBefore, onRender]);
+  }, [referenceSource, referenceBefore, onRender, onActiveColorRender]);
 
   useEffect(() => { setCrop(null); setViewport(FIT_VIEWPORT); setComparisonViewport(FIT_VIEWPORT); }, [photo?.id, photo?.url, tool, activeView, referenceBefore]);
   useEffect(() => { setCrop(null); }, [cropResetVersion, photo?.edits.rotation, photo?.edits.straighten, photo?.edits.flipHorizontal, photo?.edits.perspective, photo?.historyIndex]);
@@ -110,11 +120,12 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
     if (!frame) return;
     const observer = new ResizeObserver(([entry]) => {
       const width = Math.max(1, entry.contentRect.width); const height = Math.max(1, entry.contentRect.height);
+      if (referenceMode) clearColorReadout();
       setStageSize(current => current.width === width && current.height === height ? current : { width, height });
     });
     observer.observe(frame);
     return () => observer.disconnect();
-  }, [referenceMode, activeFrame]);
+  }, [referenceMode, activeFrame, clearColorReadout]);
   useEffect(() => { if (photo) setAspect(retouchMode || originalMaskMode ? photo.width / photo.height : (photo.edits.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) * (photo.edits.crop && !cropMode ? photo.edits.crop.width / photo.edits.crop.height : 1)); }, [photo?.id, photo?.width, photo?.height, photo?.edits.rotation, photo?.edits.crop, cropMode, retouchMode, originalMaskMode]);
 
   const getPoint = (event: PointerEvent<HTMLDivElement>) => { const rect = event.currentTarget.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) }; };
@@ -150,6 +161,9 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
   const panSize = { width: availableWidth, height: availableHeight };
   const limits = panLimits(imageSize, panSize, zoom);
   const pan = usePhotoPan({ enabled: canPan, resetKey: `${photo?.id}:${photo?.url}:${tool}:${activeView}:${referenceBefore}:${referenceMode ? reference.layout : ''}:${availableWidth}:${availableHeight}:${activeAspect}`, viewport, imageSize, stageSize: panSize, onChange: setViewport });
+  useLayoutEffect(() => {
+    if (referenceMode) clearColorReadout();
+  }, [referenceMode, reference?.layout, viewport.zoom, viewport.x, viewport.y, activeAspect, clearColorReadout]);
   const changeZoom = (value: number) => {
     const update = (current: typeof viewport) => normalizeViewport({ ...current, zoom: value });
     if (compare) setComparisonViewport(update); else setViewport(update);
@@ -171,7 +185,7 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
     <div className={`photo-stage ${canPan ? 'photo-stage-pan' : ''} ${compare ? 'compare-stage' : ''} ${beforeOnly ? 'before-stage' : ''} ${referenceMode ? 'reference-stage' : ''} ${cropMode ? 'crop-mode' : ''}`} ref={stageRef}>
       {photo ? <>
         {!referenceMode && <div className="image-info"><span>{photoDisplayName(photo)}</span><small>{photo.width} × {photo.height} · {photo.mime.split('/')[1]?.toUpperCase() ?? 'IMAGE'}</small></div>}
-        {referenceMode ? <DevelopReferenceView reference={reference} activePhoto={photo} activeFrameRef={setActiveFrame} activeViewport={viewport} onActiveViewportChange={setViewport} activeZoomEnabled={canPan}>{activeImage}</DevelopReferenceView> : compare ? <DevelopComparisonView key={photo.id} photo={photo} layout={comparisonLayout} mode={comparisonMode} viewport={comparisonViewport} onViewportChange={setComparisonViewport} onAfterRender={onRender} /> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : activeImage}
+        {referenceMode ? <DevelopReferenceView reference={reference} activePhoto={photo} activeFrameRef={setActiveFrame} activeViewport={viewport} onActiveViewportChange={setViewport} activeZoomEnabled={canPan} activePanning={pan.dragging} onReferenceRender={onReferenceColorRender} onColorPointerMove={onColorPointerMove} onClearColorReadout={clearColorReadout}>{activeImage}</DevelopReferenceView> : compare ? <DevelopComparisonView key={photo.id} photo={photo} layout={comparisonLayout} mode={comparisonMode} viewport={comparisonViewport} onViewportChange={setComparisonViewport} onAfterRender={onRender} /> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : activeImage}
         {!referenceMode && <div className="stage-caption">{cropMode ? '拖动照片框选裁剪区域' : retouchMode ? '原图坐标修复 · 完成后恢复裁剪、变换与局部蒙版' : maskMode ? originalMaskMode ? '原图坐标蒙版 · 完成后恢复裁剪与变换' : '局部蒙版' : ''}</div>}
       </> : <div className="empty-workspace"><ImageIcon size={44} strokeWidth={1} /><h2>你的下一张好照片，从这里开始。</h2><p>导入照片，开始整理与调整。</p><button className="button primary" onClick={onImport}>导入照片</button><small>支持 JPEG、PNG、WebP</small></div>}
     </div>

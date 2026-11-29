@@ -46,6 +46,30 @@ async function pointer(target: Element, type: string, clientX = 100, clientY = 1
   await act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 1, button: 0, clientX, clientY, ...options })));
 }
 
+function colorSampling() {
+  const pending = new Map<number, FrameRequestCallback>(); let frameId = 0;
+  const pixels = new WeakMap<HTMLCanvasElement, ImageData>();
+  const rect = { left: 10, top: 20, width: 200, height: 100 } as DOMRect;
+  vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { const id = ++frameId; pending.set(id, callback); return id; }));
+  vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => pending.delete(id)));
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+    return { getImageData: () => pixels.get(this)! } as unknown as CanvasRenderingContext2D;
+  });
+  return {
+    pending,
+    frame(side: 'reference' | 'active') {
+      const frame = container.querySelector<HTMLDivElement>(side === 'reference' ? '.reference-photo-frame' : '.reference-active-frame')!;
+      frame.getBoundingClientRect = () => rect; return frame;
+    },
+    async capture(canvas: HTMLCanvasElement, color: [number, number, number]) {
+      canvas.dataset.ready = 'true'; canvas.getBoundingClientRect = () => rect;
+      pixels.set(canvas, { width: 2, height: 1, data: new Uint8ClampedArray([...color, 255, 0, 0, 255, 255]), colorSpace: 'srgb' } as ImageData);
+      await report(canvas, 2, 1, { ...renderSource(canvasProps(canvas)), fullOutputSize: { width: 6000, height: 3000 } });
+    },
+    async flush() { const callbacks = [...pending.values()]; pending.clear(); await act(async () => callbacks.forEach(callback => callback(0))); },
+  };
+}
+
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class {
@@ -344,5 +368,71 @@ describe('Develop Reference workspace', () => {
     await act(async () => button('选择参考照片').click()); expect(reference.onChoose).toHaveBeenCalledOnce();
     await render({ tool: 'crop' }); expect(container.querySelector('.reference-pair')).toBeNull(); expect(container.querySelector('.crop-outline')).not.toBeNull();
     await render({ photo: null, tool: 'adjust' }); expect(container.querySelector('.empty-workspace')).not.toBeNull(); expect(button('参考视图').disabled).toBe(true);
+  });
+});
+
+describe('Reference color sampling integration', () => {
+  it('samples both rendered panes at the hovered point without changing either render callback', async () => {
+    const sampling = colorSampling(); const onColorReadout = vi.fn();
+    await render({ view: 'reference', reference: referenceControls(), onColorReadout });
+    const original = canvases(); const callbacks = original.map(canvas => canvasProps(canvas).onRender);
+    await sampling.capture(original[0], [255, 0, 0]); await sampling.capture(original[1], [0, 255, 0]);
+    await pointer(sampling.frame('reference'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith({ reference: { r: 255, g: 0, b: 0 }, active: { r: 0, g: 255, b: 0 }, hovered: 'reference', matched: true });
+    await pointer(sampling.frame('active'), 'pointermove', 190, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith({ reference: { r: 0, g: 0, b: 255 }, active: { r: 0, g: 0, b: 255 }, hovered: 'active', matched: true });
+    const nextReadout = vi.fn(); await render({ onColorReadout: nextReadout, photo: { ...props.photo!, rating: 3 } });
+    await pointer(sampling.frame('reference'), 'pointermove', 30, 40); await sampling.flush();
+    expect(nextReadout).toHaveBeenLastCalledWith(expect.objectContaining({ reference: { r: 255, g: 0, b: 0 }, matched: true }));
+    expect(canvases()).toEqual(original); expect(original.map(canvas => canvasProps(canvas).onRender)).toEqual(callbacks);
+    expect(props.onRender).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('samples the %s custom Before branch while keeping it out of the After histogram', async custom => {
+    const sampling = colorSampling(); const onColorReadout = vi.fn();
+    await render({ view: 'reference', reference: referenceControls(), onColorReadout, photo: { ...props.photo!, beforeSettings: custom ? { ...defaultEdits(), exposure: -2 } : undefined } });
+    const [referenceCanvas, oldActive] = canvases(); const after = canvasProps(oldActive); const oldSource = renderSource(after);
+    await sampling.capture(referenceCanvas, [255, 0, 0]); await sampling.capture(oldActive, [0, 255, 0]);
+    vi.mocked(props.onRender).mockClear(); await render({ reference: { ...props.reference!, activeBefore: true } });
+    await report(oldActive, 2, 1, { ...oldSource, fullOutputSize: { width: 6000, height: 3000 } }, after.onRender!);
+    await pointer(sampling.frame('reference'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith(expect.objectContaining({ reference: { r: 255, g: 0, b: 0 }, active: null, matched: false }));
+    const active = canvases()[1]; const before = canvasProps(active);
+    expect(before.before).toBe(!custom); expect(before.edits).toBe(custom ? props.photo!.beforeSettings : props.photo!.edits);
+    await sampling.capture(active, [40, 50, 60]); await pointer(sampling.frame('active'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith({ reference: { r: 255, g: 0, b: 0 }, active: { r: 40, g: 50, b: 60 }, hovered: 'active', matched: true });
+    expect(props.onRender).not.toHaveBeenCalled(); expect(canvases()[0]).toBe(referenceCanvas);
+  });
+
+  it.each(['mask', 'retouch'] as const)('disables reads during %s and restores the unchanged reference without another render', async tool => {
+    const sampling = colorSampling(); const onColorReadout = vi.fn();
+    await render({ view: 'reference', reference: referenceControls(), onColorReadout });
+    const referenceCanvas = canvases()[0]; const referenceRender = canvasProps(referenceCanvas).onRender;
+    await sampling.capture(referenceCanvas, [255, 0, 0]); await sampling.capture(canvases()[1], [0, 255, 0]);
+    await render({ tool }); await pointer(sampling.frame('reference'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith(null);
+    await render({ reference: { ...props.reference!, activeBefore: true } });
+    await sampling.capture(canvases()[1], [20, 30, 40]); await pointer(sampling.frame('active'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith(null);
+    await render({ tool: 'adjust' }); await pointer(sampling.frame('reference'), 'pointermove', 30, 40); await sampling.flush();
+    expect(onColorReadout).toHaveBeenLastCalledWith(expect.objectContaining({ reference: { r: 255, g: 0, b: 0 } }));
+    expect(canvases()[0]).toBe(referenceCanvas); expect(canvasProps(referenceCanvas).onRender).toBe(referenceRender);
+  });
+
+  it.each(['zoom', 'resize', 'layout', 'photo', 'leave-reference'] as const)('cancels a queued read on Active %s without accepting later stale pixels', async change => {
+    const sampling = colorSampling(); const onColorReadout = vi.fn();
+    await render({ view: 'reference', reference: referenceControls(), onColorReadout });
+    const original = canvases(); const callbacks = original.map(canvas => canvasProps(canvas).onRender);
+    await sampling.capture(original[0], [255, 0, 0]); await sampling.capture(original[1], [0, 255, 0]);
+    await pointer(sampling.frame('active'), 'pointermove', 30, 40); expect(sampling.pending.size).toBe(1);
+    if (change === 'zoom') await act(async () => button('放大当前照片').click());
+    if (change === 'resize') await act(async () => frames.get(sampling.frame('active'))!(240, 200));
+    if (change === 'layout') await render({ reference: { ...props.reference!, layout: 'top-bottom' } });
+    if (change === 'photo') await render({ photo: makePhoto('replacement') });
+    if (change === 'leave-reference') await render({ view: 'after' });
+    expect(sampling.pending.size).toBe(0); await sampling.flush(); expect(onColorReadout).toHaveBeenLastCalledWith(null);
+    if (change === 'zoom' || change === 'resize' || change === 'layout') {
+      expect(canvases()).toEqual(original); expect(original.map(canvas => canvasProps(canvas).onRender)).toEqual(callbacks);
+    }
   });
 });

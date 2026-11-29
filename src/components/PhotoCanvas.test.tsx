@@ -18,7 +18,7 @@ type Props = ComponentProps<typeof PhotoCanvas>;
 let props: Props;
 function photo(id = 'a'): Photo { return { ...createPhotoRecord({ id, name: `${id}.jpg`, blob: null, source: 'same', thumbnail: '', width: 1200, height: 800, bytes: 1, mime: 'image/jpeg', importedAt: 1 }), url: 'same' }; }
 async function render(patch: Partial<Props> = {}) { props = { ...props, ...patch }; await act(async () => root!.render(createElement(PhotoCanvas, props))); }
-async function load(index = pending.length - 1) { await act(async () => pending[index].resolve(document.createElement('img'))); }
+async function load(index = pending.length - 1) { const image = document.createElement('img'); Object.defineProperties(image, { naturalWidth: { value: 6000 }, naturalHeight: { value: 4000 } }); await act(async () => pending[index].resolve(image)); }
 async function flushFrames() { const callbacks = [...frames.values()]; frames.clear(); await act(async () => callbacks.forEach(callback => callback(0))); }
 
 beforeEach(() => {
@@ -39,7 +39,7 @@ describe('PhotoCanvas render identity', () => {
     const edits = { ...defaultEdits(), rotation: 90 }; const reference = { ...defaultEdits(), exposure: 2 };
     await render({ edits, maskReferenceEdits: reference, maxDimension: 1000 }); await load(); await flushFrames();
     const canvas = container.querySelector('canvas')!; expect(canvas.width).toBe(240); expect(canvas.height).toBe(1200); expect(canvas.dataset.ready).toBe('true');
-    expect(props.onRender).toHaveBeenCalledExactlyOnceWith(canvas, { photoId: 'a', url: 'same', baseEdits: props.photo.edits, requestedEdits: edits, edits, before: false, requestedMaskReferenceEdits: reference, maskReferenceEdits: reference });
+    expect(props.onRender).toHaveBeenCalledExactlyOnceWith(canvas, { photoId: 'a', url: 'same', baseEdits: props.photo.edits, requestedEdits: edits, edits, before: false, requestedMaskReferenceEdits: reference, maskReferenceEdits: reference, fullOutputSize: { width: 4000, height: 6000 } });
     expect(renderPhoto).toHaveBeenCalledWith(expect.any(HTMLImageElement), edits, { maxDimension: 1000, before: false, maskReferenceEdits: reference });
   });
 
@@ -68,6 +68,14 @@ describe('PhotoCanvas render identity', () => {
   it('reports Before rendering explicitly and supports a canvas-only callback', async () => {
     const dimensions: number[] = []; await render({ before: true, onRender: canvas => dimensions.push(canvas.width) }); await load(); await flushFrames();
     expect(dimensions).toEqual([240]); expect(renderPhoto).toHaveBeenCalledWith(expect.any(HTMLImageElement), props.photo.edits, { maxDimension: 1400, before: true, maskReferenceEdits: undefined });
+  });
+
+  it('reports full cropped dimensions from decoded pixels for default and custom Before', async () => {
+    const edits = { ...props.photo.edits, rotation: 90, crop: { x: 0, y: 0, width: 0.5, height: 0.25 } };
+    await render({ edits, before: true, maxDimension: 1400 }); await load(); await flushFrames();
+    expect(vi.mocked(props.onRender!).mock.lastCall?.[1].fullOutputSize).toEqual({ width: 2000, height: 1500 });
+    await render({ edits: { ...edits, rotation: 0 }, before: false }); await load(); await flushFrames();
+    expect(vi.mocked(props.onRender!).mock.lastCall?.[1].fullOutputSize).toEqual({ width: 3000, height: 1000 });
   });
 
   it('does not publish a load or frame after unmount', async () => {

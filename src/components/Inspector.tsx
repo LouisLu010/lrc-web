@@ -4,6 +4,7 @@ import type { ColorLabel, EditSettings, HistogramData, HslChannel, Photo, PhotoR
 import { defaultEdits, HSL_CHANNELS } from '../lib/defaults';
 import { formatBytes } from '../lib/library';
 import { Histogram } from './Histogram';
+import type { ReferenceColorControls } from './ReferenceColorPanel';
 import { Panel, Rating, Slider } from './Controls';
 import { ToneCurve } from './ToneCurve';
 import { ParametricCurve } from './ParametricCurve';
@@ -29,6 +30,7 @@ const CHANNEL_COLORS = ['#dc6c62', '#dda46d', '#dcc96b', '#7db079', '#77b9b7', '
 interface Props {
   photo: Photo | null;
   histogram: HistogramData | null;
+  colorReadout?: ReferenceColorControls;
   tool: EditTool;
   onTool: (tool: EditTool) => void;
   onEdit: (patch: Partial<EditSettings>, label: string, intent?: EditIntent) => void;
@@ -58,7 +60,7 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, quickTargetCount, onQuickEdit, quickPresets, onPreset, canEdit, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
+export function Inspector({ photo, histogram, colorReadout, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, quickTargetCount, onQuickEdit, quickPresets, onPreset, canEdit, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
   const [curveMode, setCurveMode] = useState<'point' | 'parametric'>('point');
   const edits = photo?.edits ?? defaultEdits();
@@ -67,7 +69,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
   const editDetail = (key: keyof DetailSettings, label: string) => (value: number) => onEdit({ detail: { ...detail, [key]: value } }, label, { kind: 'paths', paths: [`detail.${key}`] });
 
   return <aside className="inspector" aria-label="照片调整面板">
-    <Histogram data={histogram} photo={photo} />
+    <Histogram data={histogram} photo={photo} colorReadout={colorReadout} />
     {!library && <div className="edit-tools" role="toolbar" aria-label="编辑工具">
       <button className={tool === 'adjust' ? 'active' : ''} onClick={() => onTool('adjust')} title="调整参数" aria-label="调整参数"><SlidersHorizontal size={18} /><span>调整</span></button>
       <button className={tool === 'crop' ? 'active' : ''} onClick={() => onTool('crop')} title="裁剪（R）" aria-label="裁剪工具"><Crop size={18} /><span>裁剪</span></button>

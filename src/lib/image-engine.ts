@@ -6,6 +6,7 @@ import { createMaskSampler, createOriginalMaskMapping, createOutputMaskMapping, 
 import { isNeutralCurve } from './tone-curves';
 import { applyNoiseReduction, applySharpening, hasNoiseReduction } from './detail';
 import { isNeutralParametricCurve, parametricCurveLookup } from './parametric-curve';
+import { getRenderGeometry } from './render-geometry';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -325,21 +326,8 @@ export function renderPhoto(image: CanvasImageSource, edits: EditSettings, optio
   const source = image as unknown as { naturalWidth?: number; naturalHeight?: number; videoWidth?: number; videoHeight?: number; width?: number; height?: number };
   const sourceWidth = source.naturalWidth ?? source.videoWidth ?? source.width ?? 0;
   const sourceHeight = source.naturalHeight ?? source.videoHeight ?? source.height ?? 0;
-  if (!Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight) || sourceWidth <= 0 || sourceHeight <= 0) throw new Error('The source image has invalid dimensions.');
   const maximum = options.maxDimension ?? 1400;
-  if (!Number.isFinite(maximum) || maximum < 0) throw new Error('The maximum output dimension must be zero or a positive number.');
-  const rotation = ((Math.round(finite(edits.rotation) / 90) * 90) % 360 + 360) % 360;
-  const swapped = rotation === 90 || rotation === 270;
-  const fullWidth = swapped ? sourceHeight : sourceWidth;
-  const fullHeight = swapped ? sourceWidth : sourceHeight;
-  const crop = edits.crop;
-  const cropX = crop ? clamp(finite(crop.x), 0, 0.999) : 0;
-  const cropY = crop ? clamp(finite(crop.y), 0, 0.999) : 0;
-  const cropWidth = crop ? clamp(finite(crop.width, 1), 0.001, 1 - cropX) : 1;
-  const cropHeight = crop ? clamp(finite(crop.height, 1), 0.001, 1 - cropY) : 1;
-  const scale = maximum ? Math.min(1, maximum / Math.max(fullWidth * cropWidth, fullHeight * cropHeight)) : 1;
-  const width = Math.max(1, Math.round(fullWidth * cropWidth * scale));
-  const height = Math.max(1, Math.round(fullHeight * cropHeight * scale));
+  const { rotation, fullWidth, fullHeight, cropX, cropY, cropWidth, cropHeight, scale, width, height } = getRenderGeometry(sourceWidth, sourceHeight, edits, maximum);
   if (width * height > MAX_CANVAS_PIXELS || width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE) {
     throw new Error('This export exceeds the 32 megapixel / 16384 pixel browser limit. Choose a smaller export dimension.');
   }

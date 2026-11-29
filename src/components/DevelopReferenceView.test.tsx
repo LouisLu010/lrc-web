@@ -211,4 +211,62 @@ describe('DevelopReferenceView', () => {
     expect(button('放大参考照片').disabled).toBe(false); await click('放大参考照片'); expect(frame().dataset.zoom).toBe('1.5');
     expect(props.onActiveViewportChange).not.toHaveBeenCalled();
   });
+
+  it('forwards only validated reference pixels while keeping its render callback independent of pointer consumers', async () => {
+    const onReferenceRender = vi.fn();
+    await render({ onReferenceRender, onColorPointerMove: vi.fn(), onClearColorReadout: vi.fn() });
+    const callback = preview().onRender!; const actual = source();
+    await report(1200, 800, actual); expect(onReferenceRender).toHaveBeenCalledExactlyOnceWith(canvas(), actual);
+    for (const patch of [{ before: true }, { requestedEdits: defaultEdits() }, { url: 'stale' }, { maskReferenceEdits: defaultEdits() }]) {
+      await report(1200, 800, { ...actual, ...patch });
+    }
+    expect(onReferenceRender).toHaveBeenCalledOnce();
+    await render({ onColorPointerMove: vi.fn(), onClearColorReadout: vi.fn() });
+    expect(preview().onRender).toBe(callback);
+    await render({ reference: { ...props.reference, photo: photo('replacement') } });
+    await report(1200, 800, actual, callback); expect(onReferenceRender).toHaveBeenCalledOnce();
+  });
+
+  it('routes hover positions with each visible frame and excludes pressed, secondary and panning pointers', async () => {
+    const onColorPointerMove = vi.fn(); const onClearColorReadout = vi.fn();
+    await render({ onColorPointerMove, onClearColorReadout });
+    await pointer('pointermove', 140, 120);
+    expect(onColorPointerMove).toHaveBeenLastCalledWith('reference', { x: 140, y: 120 }, frame());
+    const active = container.querySelector<HTMLDivElement>('.reference-active-frame')!;
+    const activeMove = async () => { await act(async () => active.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, isPrimary: true, clientX: 220, clientY: 180 }))); };
+    await activeMove(); expect(onColorPointerMove).toHaveBeenLastCalledWith('active', { x: 220, y: 180 }, active);
+    onColorPointerMove.mockClear(); onClearColorReadout.mockClear();
+    await pointer('pointermove', 140, 120, { buttons: 1 }); await pointer('pointermove', 140, 120, { isPrimary: false });
+    expect(onColorPointerMove).not.toHaveBeenCalled(); expect(onClearColorReadout).toHaveBeenCalledTimes(2);
+    await click('放大参考照片'); await pointer('pointerdown'); await pointer('pointermove', 180, 160);
+    expect(onColorPointerMove).not.toHaveBeenCalled();
+    await pointer('pointercancel'); await render({ activePanning: true }); await activeMove(); expect(onColorPointerMove).not.toHaveBeenCalled();
+  });
+
+  it('clears color reads when either frame is left, pointers end unexpectedly, or the pair scrolls or receives a drag', async () => {
+    const onClearColorReadout = vi.fn(); await render({ onClearColorReadout });
+    const pair = container.querySelector('.reference-pair')!;
+    for (const target of [frame(), container.querySelector('.reference-active-frame')!]) {
+      for (const type of ['pointerout', 'pointerdown', 'pointercancel', 'lostpointercapture']) {
+        onClearColorReadout.mockClear();
+        await act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, relatedTarget: document.body })));
+        expect(onClearColorReadout, type).toHaveBeenCalled();
+      }
+    }
+    for (const type of ['scroll', 'dragstart', 'dragover', 'drop']) {
+      onClearColorReadout.mockClear();
+      await act(async () => pair.dispatchEvent(new Event(type, { bubbles: true })));
+      expect(onClearColorReadout, type).toHaveBeenCalled();
+    }
+  });
+
+  it('clears color reads on keyboard Fit, viewport changes, resize and layout changes without replacing the canvas', async () => {
+    const onClearColorReadout = vi.fn(); await render({ onClearColorReadout }); const original = canvas(); const callback = preview().onRender;
+    for (const label of ['参考照片适合窗口', '当前照片适合窗口', '放大参考照片']) {
+      onClearColorReadout.mockClear(); await click(label); expect(onClearColorReadout, label).toHaveBeenCalled();
+    }
+    onClearColorReadout.mockClear(); await act(async () => resize(300, 220)); expect(onClearColorReadout).toHaveBeenCalled();
+    onClearColorReadout.mockClear(); await render({ reference: { ...props.reference, layout: 'top-bottom' } }); expect(onClearColorReadout).toHaveBeenCalled();
+    expect(canvas()).toBe(original); expect(preview().onRender).toBe(callback);
+  });
 });
