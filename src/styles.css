@@ -180,6 +180,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .adjustment { display: grid; grid-template-columns: 67px minmax(0,1fr) 38px; align-items: center; gap: 8px; min-height: 27px; }
 .adjustment-label { display: contents; font-size: 11px; color: #b4b4bf; }
 .adjustment-label label { cursor: default; user-select: none; grid-column: 1; grid-row: 1; font-size: 11px; }
+.detail-adjustments .adjustment { grid-template-columns: 80px minmax(0, 1fr) 38px; }
 .number-input { width: 38px; text-align: right; border: 0; background: none; color: #c1c1cd; font-size: 11px; padding: 1px 0; height: 20px; font-variant-numeric: tabular-nums; grid-column: 3; grid-row: 1; }
 .number-input::-webkit-inner-spin-button { -webkit-appearance: none; }
 .number-input:focus { background: #151518; outline-offset: 1px; }

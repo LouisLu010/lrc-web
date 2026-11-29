@@ -45,6 +45,17 @@ describe('complete catalog archives', () => {
   it('round trips an empty catalog', async () => {
     expect(await readCatalogArchive(await createCatalogArchive([], []))).toEqual({ photos: [], albums: [], presets: [] });
   });
+  it('round trips detail parameters in current edits, history, snapshots and presets', async () => {
+    const original = photo();
+    const detail = { ...defaultEdits().detail, sharpeningRadius: 2.3, sharpeningMasking: 45, luminanceNoise: 70, colorNoise: 80 };
+    original.edits = { ...original.edits, sharpness: 85, detail };
+    original.history.push({ id: 'detail-history', label: 'Detail', timestamp: 10, settings: structuredClone(original.edits) }); original.historyIndex = 1;
+    original.snapshots = [{ id: 'detail-snapshot', name: 'Detail', createdAt: 11, settings: structuredClone(original.edits) }];
+    const presets = [{ id: 'detail-preset', name: 'Detail', group: 'Tests', settings: { sharpness: 85, detail } }];
+    const restored = await readCatalogArchive(await createCatalogArchive([original], [], presets));
+    expect(restored.photos[0].edits.detail).toEqual(detail); expect(restored.photos[0].history[1].settings.detail).toEqual(detail); expect(restored.photos[0].snapshots![0].settings.detail).toEqual(detail); expect(restored.presets).toEqual(presets);
+    restored.photos[0].edits.detail.colorNoise = 0; expect(restored.photos[0].history[1].settings.detail.colorNoise).toBe(80);
+  });
   it('round trips smart rules and selective user presets, giving imported presets independent IDs', async () => {
     const smart = { ...album, smart: { mode: 'all' as const, rules: [{ id: 'r', field: 'rating' as const, operator: 'gte' as const, value: 4 }] } };
     const presets = [{ id: 'preset', name: 'Warm', group: 'Color', settings: { temperature: 20, channelCurves: defaultEdits().channelCurves } }];

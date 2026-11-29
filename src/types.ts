@@ -3,6 +3,7 @@ import type { PerspectiveSettings } from './lib/perspective';
 import type { RetouchStroke } from './lib/retouch';
 import type { MaskBrushSettings, MaskBrushStroke } from './lib/local-masks';
 import type { SmartCollectionDefinition } from './lib/smart-collections';
+import type { DetailSettings } from './lib/detail';
 
 export type Module = 'library' | 'develop' | 'book' | 'slideshow' | 'print' | 'web';
 export type ColorLabel = 'none' | 'red' | 'yellow' | 'green' | 'blue' | 'purple';
@@ -45,6 +46,7 @@ export interface EditSettings {
   clarity: number;
   dehaze: number;
   sharpness: number;
+  detail: DetailSettings;
   vignette: number;
   grain: number;
   monochrome: boolean;

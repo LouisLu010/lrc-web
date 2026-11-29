@@ -5,6 +5,7 @@ import { useCatalog } from './hooks/useCatalog';
 import { applyPhotoEdits } from './lib/catalog';
 import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
 import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
+import type { LibraryView } from './lib/library-views';
 import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } from './lib/retouch';
 import { selectEditSettings, type EditGroupId } from './lib/edit-transfer';
 import { Sidebar } from './components/Sidebar';
@@ -29,6 +30,7 @@ export default function App() {
   const catalog = useCatalog();
   const { photos, activePhoto, selectedId, setSelectedId, ready, busy } = catalog;
   const [module, setModule] = useState<Module>('develop');
+  const [libraryView, setLibraryView] = useState<LibraryView>('grid');
   const [filter, setFilter] = useState<LibraryFilter>(INITIAL_FILTER);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [histogram, setHistogram] = useState<HistogramData | null>(null);
@@ -103,7 +105,7 @@ export default function App() {
     setFilter(INITIAL_FILTER);
     notify('已创建独立编辑的虚拟副本');
   };
-  const importFiles = async (files: File[]) => { if (!catalog.canWrite || busy || !files.length) return; await catalog.importFiles(files); setDialog(null); setFilter(INITIAL_FILTER); setSelectedIds([]); setModule('library'); };
+  const importFiles = async (files: File[]) => { if (!catalog.canWrite || busy || !files.length) return; await catalog.importFiles(files); setDialog(null); setFilter(INITIAL_FILTER); setSelectedIds([]); setLibraryView('grid'); setModule('library'); };
   const handleRender = useCallback((canvas: HTMLCanvasElement) => { const sample = document.createElement('canvas'); sample.width = 256; sample.height = Math.max(1, Math.round(canvas.height / canvas.width * 256)); const context = sample.getContext('2d', { willReadFrequently: true }); if (!context) return; context.drawImage(canvas, 0, 0, sample.width, sample.height); setHistogram(computeHistogram(context.getImageData(0, 0, sample.width, sample.height).data)); }, []);
   const autoEdit = async () => { if (!activePhoto) return; const photo = activePhoto; try { const image = await loadImage(photo.url); const canvas = renderPhoto(image, photo.edits, { maxDimension: 400, before: true }); const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data; const suggestion = suggestAutoEdits(data); catalog.setPhotos(current => current.map(item => item.id === photo.id ? applyPhotoEdits(item, suggestion, '自动调整') : item)); notify(`已自动调整「${photo.name}」`); } catch { catalog.setError('自动调整失败，请重新导入照片后重试。'); } };
 
@@ -119,7 +121,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing || event.altKey) return;
       const target = event.target as HTMLElement;
       if (target.closest('input, textarea, select, [contenteditable="true"]') || dialog || document.querySelector('dialog[open]') || !ready) return;
       const command = event.metaKey || event.ctrlKey;
@@ -128,12 +130,16 @@ export default function App() {
       else if (command && key === 'c') { event.preventDefault(); copySettings(); }
       else if (command && key === 'v') { event.preventDefault(); pasteSettings(); }
       else if (command && key === 'a') { event.preventDefault(); setSelectedIds(filteredPhotos.map(photo => photo.id)); }
-      else if (!command && key === 'g') setModule('library');
+      else if (!command && ['g', 'e', 'c', 'n'].includes(key)) {
+        event.preventDefault();
+        setLibraryView(({ g: 'grid', e: 'loupe', c: 'compare', n: 'survey' } as const)[key as 'g' | 'e' | 'c' | 'n']);
+        setModule('library');
+      }
       else if (!command && key === 'd') setModule('develop');
       else if (!command && key === 'r') { setModule('develop'); setTool('crop'); }
       else if (!command && key === 'q') { setModule('develop'); setTool('retouch'); setCompare(false); }
       else if (!command && (key === 'y' || key === '\\')) { setTool('adjust'); setCompare(value => !value); }
-      else if (module === 'library' || module === 'develop') {
+      else if (!command && (module === 'library' || module === 'develop')) {
         if (key === 'arrowright') { event.preventDefault(); navigatePhoto(1); }
         else if (key === 'arrowleft') { event.preventDefault(); navigatePhoto(-1); }
         else if (/^[0-5]$/.test(key)) updateMetadata({ rating: Number(key) });
@@ -174,6 +180,8 @@ export default function App() {
       />
       {module === 'library' ? <LibraryWorkspace
         photos={filteredPhotos} selectedIds={effectiveIds} activeId={selectedId}
+        view={libraryView} onView={setLibraryView} onActivate={setSelectedId}
+        onSelectionChange={(ids, activeId) => { setSelectedIds(ids); setSelectedId(activeId); }}
         onSelect={handleSelect} onOpen={(id) => { handleSelect(id); setModule('develop'); }}
         filter={filter} onFilter={updateFilter} onMetadata={catalog.updatePhoto}
         onImport={() => { if (catalog.canWrite) setDialog('import'); }}
@@ -185,7 +193,7 @@ export default function App() {
         retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}
         onRetouchSource={setRetouchSource} onRetouchSampling={setRetouchSampling} onRetouchSelect={setRetouchId}
         onEdit={catalog.updateEdits} onMetadata={updateMetadata} onRender={handleRender}
-        onGrid={() => setModule('library')} onImport={() => { if (catalog.canWrite) setDialog('import'); }}
+        onGrid={() => { setLibraryView('grid'); setModule('library'); }} onImport={() => { if (catalog.canWrite) setDialog('import'); }}
         onUndo={catalog.undo} onRedo={catalog.redo} onToolDone={() => setTool('adjust')}
       /> : <PublicationWorkspace
         key={module} photos={publicationScope === 'selected' ? selectedPhotos : filteredPhotos}

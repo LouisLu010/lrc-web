@@ -2,6 +2,7 @@ import type { EditSettings, HslChannel, Preset } from '../types';
 import { defaultColorGrading } from './color-grading';
 import { defaultPerspective } from './perspective';
 import { defaultCurve, defaultChannelCurves } from './tone-curves';
+import { defaultDetailSettings } from './detail';
 
 export const HSL_CHANNELS: HslChannel[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 
@@ -10,6 +11,7 @@ export function defaultEdits(): EditSettings {
     exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0,
     temperature: 0, tint: 0, vibrance: 0, saturation: 0, clarity: 0, dehaze: 0,
     sharpness: 0, vignette: 0, grain: 0, monochrome: false, rotation: 0,
+    detail: defaultDetailSettings(),
     straighten: 0, flipHorizontal: false, crop: null,
     curve: defaultCurve(),
     channelCurves: defaultChannelCurves(),
@@ -28,6 +30,7 @@ export function normalizeEdits(settings: Partial<EditSettings> | undefined): Edi
   return structuredClone({
     ...defaults,
     ...settings,
+    detail: { ...defaults.detail, ...settings?.detail },
     channelCurves: { ...defaults.channelCurves, ...settings?.channelCurves },
     hsl: Object.fromEntries(HSL_CHANNELS.map(channel => [channel, { ...defaults.hsl[channel], ...settings?.hsl?.[channel] }])) as EditSettings['hsl'],
     colorGrading: {

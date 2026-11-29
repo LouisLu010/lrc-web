@@ -7,7 +7,7 @@ export const EDIT_GROUPS = [
   { id: 'curve', label: '色调曲线', keys: ['curve', 'channelCurves'] },
   { id: 'color', label: '颜色混合器与黑白', keys: ['hsl', 'monochrome'] },
   { id: 'grading', label: '色彩分级', keys: ['colorGrading'] },
-  { id: 'detail', label: '细节', keys: ['sharpness'] },
+  { id: 'detail', label: '细节', keys: ['sharpness', 'detail'] },
   { id: 'effects', label: '效果', keys: ['vignette', 'grain'] },
   { id: 'crop', label: '裁剪、旋转与拉直', keys: ['crop', 'rotation', 'straighten', 'flipHorizontal'] },
   { id: 'transform', label: '变换', keys: ['perspective'] },

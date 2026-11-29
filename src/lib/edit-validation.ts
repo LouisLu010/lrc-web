@@ -1,6 +1,7 @@
 import type { EditSettings } from '../types';
 import { defaultEdits, normalizeEdits, HSL_CHANNELS } from './defaults';
 import { MAX_CURVE_POINTS, RGB_CURVE_CHANNELS } from './tone-curves';
+import { DETAIL_RANGES, type DetailSettings } from './detail';
 
 type JsonObject = Record<string, unknown>;
 function invalid(message = 'Invalid catalog archive.'): never { throw new Error(message); }
@@ -48,6 +49,11 @@ export function validateArchiveEdits(value: unknown): EditSettings {
     result[key] = candidate;
   }
   if (record.crop !== undefined && record.crop !== null) numericFields(record.crop, ['x', 'y', 'width', 'height']);
+  if (record.detail !== undefined) {
+    const detail = object(record.detail);
+    if (Object.keys(detail).some(key => !Object.hasOwn(DETAIL_RANGES, key))) invalid();
+    for (const key of Object.keys(DETAIL_RANGES) as (keyof DetailSettings)[]) if (key in detail) number(detail[key], ...DETAIL_RANGES[key]);
+  }
   if (record.curve !== undefined) {
     const points = array(record.curve, 256);
     if (points.length < 2) invalid();

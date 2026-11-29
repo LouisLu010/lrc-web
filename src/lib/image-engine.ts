@@ -4,6 +4,7 @@ import { hasPerspective, warpPerspective } from './perspective';
 import { applyRetouches } from './retouch';
 import { createMaskSampler, createOriginalMaskMapping, createOutputMaskMapping, type MaskGeometry } from './local-masks';
 import { isNeutralCurve } from './tone-curves';
+import { applyNoiseReduction, applySharpening, hasNoiseReduction } from './detail';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -169,6 +170,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   }
   const output = new Uint8ClampedArray(data.length);
   if (!data.length) return output;
+  const source = hasNoiseReduction(edits.detail) ? applyNoiseReduction(data, width, height, edits.detail) : data;
   const adjustments = [edits.exposure, edits.contrast, edits.highlights, edits.shadows, edits.whites, edits.blacks,
     edits.temperature, edits.tint, edits.vibrance, edits.saturation, edits.clarity, edits.dehaze, edits.sharpness, edits.vignette, edits.grain];
   const curveIsNeutral = isNeutralCurve(edits.curve);
@@ -180,7 +182,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const grading = createColorGradingLookup(edits.colorGrading);
   const graded: [number, number, number] = [0, 0, 0];
   if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && !redCurve && !greenCurve && !blueCurve && hslIsNeutral && masksAreNeutral && !grading) {
-    output.set(data);
+    output.set(source);
     return output;
   }
   const exposure = 2 ** clamp(finite(edits.exposure), -5, 5);
@@ -203,7 +205,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const grain = clamp(finite(edits.grain), 0, 100) / 100 * 0.15;
   const dehaze = control(edits.dehaze);
   const clarity = control(edits.clarity);
-  const blurred = clarity ? softenLuminance(data, width, height, Math.max(1, Math.round(Math.min(width, height) / 80))) : null;
+  const blurred = clarity ? softenLuminance(source, width, height, Math.max(1, Math.round(Math.min(width, height) / 80))) : null;
   const curves = curveIsNeutral ? null : curveLookup(edits.curve);
   const colorTable = hslLookup(edits);
   const reference = maskGeometry?.referenceEdits;
@@ -219,20 +221,20 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const legacyPoint = [0, 0];
 
   for (let pixel = 0, i = 0; i < data.length; pixel++, i += 4) {
-    output[i + 3] = data[i + 3];
-    if (!data[i + 3]) {
-      output[i] = data[i]; output[i + 1] = data[i + 1]; output[i + 2] = data[i + 2];
+    output[i + 3] = source[i + 3];
+    if (!source[i + 3]) {
+      output[i] = source[i]; output[i + 1] = source[i + 1]; output[i + 2] = source[i + 2];
       continue;
     }
-    let r = channels[0][data[i]];
-    let g = channels[1][data[i + 1]];
-    let b = channels[2][data[i + 2]];
+    let r = channels[0][source[i]];
+    let g = channels[1][source[i + 1]];
+    let b = channels[2][source[i + 2]];
     const lightness = clamp(luminance(r, g, b));
     const inverse = 1 - lightness;
     const inverseSquared = inverse * inverse;
     const lightSquared = lightness * lightness;
     let tone = shadows * inverseSquared + highlights * lightSquared + blacks * inverseSquared * inverseSquared + whites * lightSquared * lightSquared;
-    if (blurred) tone += (luminance(data[i], data[i + 1], data[i + 2]) - blurred[pixel]) / 255 * clarity * 1.25;
+    if (blurred) tone += (luminance(source[i], source[i + 1], source[i + 2]) - blurred[pixel]) / 255 * clarity * 1.25;
     r = (r + tone - 0.5) * contrast + 0.5;
     g = (g + tone - 0.5) * contrast + 0.5;
     b = (b + tone - 0.5) * contrast + 0.5;
@@ -260,7 +262,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
     if (mapLegacy) mapLegacy(originalPoint[0], originalPoint[1], legacyPoint);
     for (const { mask, sample } of masks) {
       const original = mask.coordinateSpace === 'original' && mapOriginal;
-      const weight = sample(original ? originalPoint[0] : mapLegacy ? legacyPoint[0] : nx, original ? originalPoint[1] : mapLegacy ? legacyPoint[1] : ny, data[i], data[i + 1], data[i + 2]);
+      const weight = sample(original ? originalPoint[0] : mapLegacy ? legacyPoint[0] : nx, original ? originalPoint[1] : mapLegacy ? legacyPoint[1] : ny, source[i], source[i + 1], source[i + 2]);
       if (weight <= 0) continue;
       const localExposure = 2 ** (clamp(finite(mask.exposure), -5, 5) * weight / 2.2);
       const warmth = control(mask.temperature) * weight * 0.12;
@@ -296,21 +298,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
     output[i] = clamp(r) * 255; output[i + 1] = clamp(g) * 255; output[i + 2] = clamp(b) * 255;
   }
 
-  const sharpness = clamp(finite(edits.sharpness), 0, 100) / 100;
-  if (!sharpness || width < 3 || height < 3) return output;
-  const sharpened = new Uint8ClampedArray(output);
-  for (let y = 1; y < height - 1; y++) {
-    for (let x = 1; x < width - 1; x++) {
-      const i = (y * width + x) * 4;
-      if (!output[i + 3]) continue;
-      for (let channel = 0; channel < 3; channel++) {
-        const center = output[i + channel];
-        const adjacent = (output[i - 4 + channel] + output[i + 4 + channel] + output[i - width * 4 + channel] + output[i + width * 4 + channel]) / 4;
-        sharpened[i + channel] = center + (center - adjacent) * sharpness * 1.5;
-      }
-    }
-  }
-  return sharpened;
+  return finite(edits.sharpness) > 0 ? applySharpening(output, width, height, edits.sharpness, edits.detail) : output;
 }
 
 export function computeHistogram(data: Uint8ClampedArray): HistogramData {

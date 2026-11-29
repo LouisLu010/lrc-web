@@ -49,9 +49,10 @@
     <requirement>裁剪旋转、手动变换、自动/引导 Upright、镜头失真/暗角/色差与配置文件校正。</requirement>
     <status>partial：裁剪旋转与手动透视；仍缺 Upright、镜头数据库及色差/去边校正。</status>
   </spec-entry>
-  <spec-entry category="arch" keywords="detail,denoise,enhance" date="2026-11-29" source="src/lib/image-engine.ts:1">
+  <spec-entry category="arch" keywords="detail,denoise,enhance" date="2026-11-29" source="src/lib/detail.ts:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/retouch-photos.html">
     <requirement>锐化参数、明亮度/颜色降噪、AI 降噪、细节增强和超分辨率。</requirement>
-    <status>partial：单参数锐化；其余未实现。</status>
+    <status>partial：锐化数量/半径/细节/蒙版，明亮度降噪及细节/对比度，颜色降噪及细节/平滑度；仍缺 AI 降噪、传感器级处理、增强细节、超分辨率与 Adobe 算法结果等同性。</status>
+    <evidence>src/lib/detail.test.ts；src/lib/detail-integration.test.ts；e2e/detail-workflow.spec.ts，噪声方差/色差下降、边缘与透明度保留、旧参数迁移、历史/快照/预设/目录备份及同尺寸 PNG 像素一致性。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="merge,hdr,panorama" date="2026-11-29" source="README.md:46">
     <requirement>HDR、全景、HDR 全景、对齐、去鬼影、投影、边界变形、批量合并。</requirement>
@@ -69,9 +70,10 @@
     <requirement>完整格式、尺寸单位/分辨率、输出锐化、元数据保留策略、图文水印、导出预设与重命名模板。</requirement>
     <status>partial：JPEG/PNG/WebP、尺寸、质量、文字水印和 ZIP；仍缺 TIFF/16 位、原文件导出、元数据控制、输出锐化、水印编辑器及导出预设。</status>
   </spec-entry>
-  <spec-entry category="arch" keywords="view,compare,survey" date="2026-11-29" source="src/components/DevelopWorkspace.tsx:1">
+  <spec-entry category="arch" keywords="view,compare,survey" date="2026-11-29" source="src/components/CompareWorkspace.tsx:1;src/components/LibrarySelectionViews.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html">
     <requirement>放大平移、锁定对比、筛选视图、多显示器、柔光背景、裁切警告与色彩诊断。</requirement>
-    <status>partial：网格、胶片带、适合/缩放与前后对比；仍缺平移、照片间锁定对比、筛选视图、多窗口、警告与矢量示波器。</status>
+    <status>partial：网格、胶片带、单张、前后对比、照片间选定/候选比较、锁定或独立缩放和平移、多图筛选；仍缺原图像素 1:1 缩放、多显示器、柔光背景、警告与矢量示波器。当前倍率相对于适合窗口，网格双击仍进入修改模块。</status>
+    <evidence>src/lib/library-views.test.ts；e2e/library-views.spec.ts，候选交换/提升、同步/独立视口、筛除不删源图、键盘与触屏、过滤及删除后的选择修复。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="book,print,slideshow,web" date="2026-11-29" source="src/components/PublicationWorkspace.tsx:1">
     <requirement>画册多页模板/排版、完整打印包/色彩管理、幻灯片音乐/视频导出、Web 模板与发布。</requirement>

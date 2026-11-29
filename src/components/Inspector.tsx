@@ -11,6 +11,7 @@ import { TransformPanel } from './TransformPanel';
 import { RetouchPanel } from './RetouchPanel';
 import { MaskPanel } from './MaskPanel';
 import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
+import { defaultDetailSettings, type DetailSettings } from '../lib/detail';
 
 export type EditTool = 'adjust' | 'crop' | 'mask' | 'retouch';
 export const COLOR_LABELS: { value: ColorLabel; name: string; color: string }[] = [
@@ -52,6 +53,8 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
   const edits = photo?.edits ?? defaultEdits();
   const editNumber = (key: keyof EditSettings, label: string) => (value: number) => onEdit({ [key]: value }, label);
+  const detail = { ...defaultDetailSettings(), ...edits.detail };
+  const editDetail = (key: keyof DetailSettings, label: string) => (value: number) => onEdit({ detail: { ...detail, [key]: value } }, label);
 
   return <aside className="inspector" aria-label="照片调整面板">
     <Histogram data={histogram} photo={photo} />
@@ -105,7 +108,22 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           </Panel>
           <ColorGradingPanel value={edits.colorGrading} onChange={(colorGrading, label) => onEdit({ colorGrading }, label)} />
           <TransformPanel value={edits.perspective} onChange={(perspective, label) => onEdit({ perspective }, label)} />
-          <Panel title="细节与效果" defaultOpen={false}><Slider label="锐化" value={edits.sharpness} min={0} onChange={editNumber('sharpness', '锐化')} /><Slider label="裁剪后暗角" value={edits.vignette} onChange={editNumber('vignette', '暗角')} /><Slider label="颗粒" value={edits.grain} min={0} onChange={editNumber('grain', '颗粒')} /></Panel>
+          <div className="detail-adjustments"><Panel title="细节" defaultOpen={false}>
+            <div className="section-label"><span>锐化</span></div>
+            <Slider label="锐化" value={edits.sharpness} min={0} max={150} onChange={editNumber('sharpness', '锐化')} />
+            <Slider label="锐化半径" value={detail.sharpeningRadius} min={0.5} max={3} step={0.1} reset={1} onChange={editDetail('sharpeningRadius', '锐化半径')} />
+            <Slider label="锐化细节" value={detail.sharpeningDetail} min={0} reset={25} onChange={editDetail('sharpeningDetail', '锐化细节')} />
+            <Slider label="锐化蒙版" value={detail.sharpeningMasking} min={0} onChange={editDetail('sharpeningMasking', '锐化蒙版')} />
+            <div className="section-label"><span>手动降噪</span></div>
+            <Slider label="明亮度降噪" value={detail.luminanceNoise} min={0} onChange={editDetail('luminanceNoise', '明亮度降噪')} />
+            <Slider label="明亮度细节" value={detail.luminanceDetail} min={0} reset={50} onChange={editDetail('luminanceDetail', '明亮度细节')} />
+            <Slider label="明亮度对比度" value={detail.luminanceContrast} min={0} onChange={editDetail('luminanceContrast', '明亮度对比度')} />
+            <Slider label="颜色降噪" value={detail.colorNoise} min={0} onChange={editDetail('colorNoise', '颜色降噪')} />
+            <Slider label="颜色细节" value={detail.colorDetail} min={0} reset={50} onChange={editDetail('colorDetail', '颜色细节')} />
+            <Slider label="颜色平滑度" value={detail.colorSmoothness} min={0} reset={50} onChange={editDetail('colorSmoothness', '颜色平滑度')} />
+            <p className="panel-note">放大预览检查细节，原尺寸导出用于最终检查。手动降噪在添加颗粒前应用。</p>
+          </Panel></div>
+          <Panel title="效果" defaultOpen={false}><Slider label="裁剪后暗角" value={edits.vignette} onChange={editNumber('vignette', '暗角')} /><Slider label="颗粒" value={edits.grain} min={0} onChange={editNumber('grain', '颗粒')} /></Panel>
         </>}
         <Panel title="评级与标记" defaultOpen={library}>
           <div className="rating-panel"><Rating value={photo.rating} onChange={(rating) => onMetadata({ rating })} /><div className="flag-actions"><button className={`icon-button ${photo.flag === 'picked' ? 'active' : ''}`} title="标记为留用（P）" onClick={() => onMetadata({ flag: photo.flag === 'picked' ? 'none' : 'picked' })}><Flag size={15} fill={photo.flag === 'picked' ? 'currentColor' : 'none'} /></button><button className={`icon-button ${photo.flag === 'rejected' ? 'active' : ''}`} title="标记为排除（X）" onClick={() => onMetadata({ flag: photo.flag === 'rejected' ? 'none' : 'rejected' })}><X size={16} /></button></div></div>
