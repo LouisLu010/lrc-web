@@ -368,6 +368,172 @@ describe('catalog version actions', () => {
   });
 });
 
+describe('swapping Before and After', () => {
+  async function mountSwap(custom = false) {
+    const original = catalog.applyPhotoEdits(photo('original'), { exposure: 2, rotation: 90, straighten: 7, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270 };
+    const copy = createVirtualPhoto(original, [original], 20);
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original, copy], albums: [], presets: [], revision: 4 });
+    await mount(); return { originalId: original.id, copyId: copy.id };
+  }
+
+  it.each([false, true])('atomically swaps both %s custom endpoints only on the explicit version and saves one record', async custom => {
+    const { originalId, copyId } = await mountSwap(custom); await act(async () => current.setSelectedId(copyId));
+    const previous = current.photos; const expectedBefore = resolvePhotoBeforeEdits(previous[0]);
+    await act(async () => { expect(current.swapBeforeAfter(originalId)).toBe(true); await current.backupCatalog(); });
+    expect(current.photos[0].edits).toEqual(expectedBefore); expect(current.photos[0].beforeSettings).toEqual(previous[0].edits);
+    expect(current.photos[1]).toBe(previous[1]); expect(current.selectedId).toBe(copyId);
+    expect(current.photos[0].history.at(-1)!.label).toBe('交换修改前后设置');
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)![0]).toMatchObject({ upserts: [current.photos[0]], expectedRevision: 4 });
+    await act(async () => current.undo()); expect(current.photos[0].edits).toEqual(previous[0].edits); expect(current.photos[0].beforeSettings).toEqual(previous[0].beforeSettings);
+    await act(async () => current.redo()); expect(current.photos[0].edits).toEqual(expectedBefore); expect(current.photos[0].beforeSettings).toEqual(previous[0].edits);
+    await act(async () => current.swapBeforeAfter(originalId)); expect(current.photos[0].edits).toEqual(previous[0].edits); expect(current.photos[0].beforeSettings).toEqual(previous[0].beforeSettings);
+    if (!custom) expect(current.photos[0]).not.toHaveProperty('beforeSettings');
+  });
+
+  it('swaps the active virtual copy without changing its original', async () => {
+    const { copyId } = await mountSwap(true); const previous = current.photos;
+    await act(async () => { current.setSelectedId(copyId); expect(current.swapBeforeAfter(copyId)).toBe(true); });
+    expect(current.photos[0]).toBe(previous[0]); expect(current.photos[1].edits).toEqual(previous[1].beforeSettings); expect(current.photos[1].beforeSettings).toEqual(previous[1].edits);
+  });
+
+  it('reads the latest edits and baseline using an old callback within the same tick', async () => {
+    const { originalId } = await mountSwap(); const swap = current.swapBeforeAfter;
+    await act(async () => {
+      current.updateEdits({ exposure: 3, rotation: 270 }, 'Latest'); current.copyAfterToBefore(originalId);
+      current.updateEdits({ exposure: -2, rotation: 180 }, 'Changed'); expect(swap(originalId)).toBe(true);
+    });
+    expect(current.photos[0].edits).toMatchObject({ exposure: 3, rotation: 270 }); expect(current.photos[0].beforeSettings).toMatchObject({ exposure: -2, rotation: 180 });
+  });
+
+  it.each([false, true])('does not save, append history or clear redo on an equal %s custom swap', async custom => {
+    await mount(); const id = current.photos[0].id;
+    await act(async () => { if (custom) current.copyAfterToBefore(id); current.updateEdits({ exposure: 1 }, 'Exposure'); current.undo(); await current.backupCatalog(); });
+    const previous = current.photos; vi.mocked(storage.saveCatalogChanges).mockClear();
+    await act(async () => { expect(current.swapBeforeAfter(id)).toBe(true); expect(current.swapBeforeAfter(id)).toBe(true); await current.backupCatalog(); });
+    expect(current.photos).toBe(previous); expect(current.canRedo).toBe(true); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    await act(async () => current.redo()); expect(current.photos[0].edits.exposure).toBe(1);
+  });
+
+  it('preserves later hand-set Before while undoing and redoing an earlier swap and batch', async () => {
+    const { originalId, copyId } = await mountSwap();
+    await act(async () => {
+      current.editPhotos([originalId, copyId], () => ({ exposure: 3 }), 'Batch', { coalesceKey: false });
+      current.swapBeforeAfter(originalId); current.copyAfterToBefore(originalId); current.setSelectedId(copyId);
+    });
+    expect(current.photos[0]).not.toHaveProperty('beforeHistory'); expect(current.photos[0].beforeSettings!.exposure).toBe(0);
+    await act(async () => current.undo()); expect(current.photos.map(item => item.edits.exposure)).toEqual([3, 3]); expect(current.photos[0].beforeSettings!.exposure).toBe(0);
+    await act(async () => current.undo()); expect(current.photos.map(item => item.edits.exposure)).toEqual([2, 2]);
+    await act(async () => { current.redo(); current.redo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 3]); expect(current.photos[0].beforeSettings!.exposure).toBe(0);
+  });
+
+  it('preserves a pending Auto when independent Before maintenance ends a swap epoch', async () => {
+    const { originalId } = await mountSwap(); await act(async () => current.swapBeforeAfter(originalId));
+    const pending = deferred<Partial<EditSettings>>(); let automatic!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { automatic = current.runAsyncEdits([originalId], async () => pending.promise, 'Auto'); current.copyAfterToBefore(originalId); });
+    expect(current.photos[0]).not.toHaveProperty('beforeHistory');
+    await act(async () => { pending.resolve({ exposure: 3 }); expect(await automatic).toBe('applied'); });
+    expect(current.photos[0].edits.exposure).toBe(3); expect(current.photos[0].beforeSettings!.exposure).toBe(0);
+    await act(async () => current.undo()); expect(current.photos[0].edits.exposure).toBe(0);
+    await act(async () => current.undo()); expect(current.photos[0].edits.exposure).toBe(2); expect(current.photos[0].beforeSettings!.exposure).toBe(0);
+  });
+
+  it('keeps each swap as a distinct command and breaks a gesture after an equal swap', async () => {
+    await mount(); const id = current.photos[0].id;
+    await act(async () => {
+      current.updateEdits({ exposure: 1 }, 'Exposure'); current.copyAfterToBefore(id); current.swapBeforeAfter(id);
+      current.updateEdits({ exposure: 2 }, 'Exposure'); current.swapBeforeAfter(id); current.swapBeforeAfter(id);
+    });
+    expect(current.photos[0].history).toHaveLength(5);
+    for (const exposure of [1, 2, 1, 0]) { await act(async () => current.undo()); expect(current.photos[0].edits.exposure).toBe(exposure); }
+  });
+
+  it('restores both endpoints when jumping directly over ordinary edits and multiple swaps', async () => {
+    const { originalId } = await mountSwap(true); const original = current.photos[0];
+    await act(async () => {
+      current.swapBeforeAfter(originalId); current.updateEdits({ contrast: 25 }, 'Contrast'); current.swapBeforeAfter(originalId);
+    });
+    const latest = current.photos[0]; await act(async () => current.restoreHistory(1));
+    expect(current.photos[0].edits).toEqual(original.edits); expect(current.photos[0].beforeSettings).toEqual(original.beforeSettings);
+    await act(async () => current.restoreHistory(latest.historyIndex));
+    expect(current.photos[0].edits).toEqual(latest.edits); expect(current.photos[0].beforeSettings).toEqual(latest.beforeSettings);
+  });
+
+  it.each(['changed', 'unchanged', 'missing'] as const)('handles pending Auto after a %s swap request', async change => {
+    await mount(); const id = current.photos[0].id;
+    if (change === 'changed') await act(async () => current.updateEdits({ exposure: 1 }, 'Exposure'));
+    const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { operation = current.runAsyncEdits([id], async () => pending.promise, 'Auto'); expect(current.swapBeforeAfter(change === 'missing' ? 'missing' : id)).toBe(change !== 'missing'); });
+    await act(async () => { pending.resolve({ exposure: 4 }); expect(await operation).toBe(change === 'missing' ? 'applied' : 'stale'); });
+    expect(current.photos[0].edits.exposure).toBe(change === 'missing' ? 4 : 0);
+  });
+
+  it('rejects a busy import through an old callback without cancelling pending Auto', async () => {
+    await mount(); const id = current.photos[0].id; const swap = current.swapBeforeAfter;
+    const pending = deferred<Partial<EditSettings>>(); const decoding = deferred<Photo>(); vi.spyOn(catalog, 'importPhotoFile').mockReturnValueOnce(decoding.promise);
+    let automatic!: ReturnType<typeof current.runAsyncEdits>; let importing!: Promise<void>;
+    await act(async () => { automatic = current.runAsyncEdits([id], async () => pending.promise, 'Auto'); importing = current.importFiles([new File(['image'], 'new.png', { type: 'image/png' })]); await Promise.resolve(); expect(swap(id)).toBe(false); });
+    expect(current.error).toContain('请等待完成');
+    await act(async () => { decoding.reject(new Error('Bad image')); await importing; pending.resolve({ exposure: 4 }); expect(await automatic).toBe('applied'); });
+  });
+
+  it('rejects busy archive parsing without touching either endpoint', async () => {
+    const { originalId } = await mountSwap(); const previous = current.photos; const reading = deferred<archive.CatalogArchive>();
+    vi.mocked(archive.readCatalogArchive).mockReturnValueOnce(reading.promise); let restoring!: ReturnType<typeof current.restoreCatalog>;
+    await act(async () => { restoring = current.restoreCatalog(new Blob(['archive'])); await new Promise(resolve => setTimeout(resolve, 0)); expect(current.swapBeforeAfter(originalId)).toBe(false); });
+    expect(current.photos).toBe(previous); expect(current.error).toContain('请等待完成');
+    await act(async () => { reading.resolve({ photos: [], albums: [] }); await restoring; });
+  });
+
+  it('blocks pending initial loading, revision conflicts and callbacks after unmount', async () => {
+    const loading = deferred<Awaited<ReturnType<typeof storage.loadCatalog>>>(); vi.mocked(storage.loadCatalog).mockReturnValueOnce(loading.promise);
+    await mount(); const swap = current.swapBeforeAfter;
+    await act(async () => { expect(swap('existing')).toBe(false); }); expect(current.error).toContain('尚未成功载入');
+    await act(async () => loading.resolve({ photos: [photo()], albums: [], presets: [] }));
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Conflict'), { name: 'CatalogConflictError' }));
+    await act(async () => { current.updateEdits({ exposure: 2 }, 'Exposure'); await expect(current.backupCatalog()).rejects.toThrow('pending'); });
+    const previous = current.photos; await act(async () => { expect(swap('existing')).toBe(false); }); expect(current.photos).toBe(previous); expect(current.error).toContain('另一个标签页');
+    await act(async () => { root!.unmount(); root = undefined; }); expect(swap('existing')).toBe(false);
+  });
+
+  it.each([1, 3, 5])('keeps both endpoints and the prior batch undo when clone %s fails', async failAt => {
+    const { originalId, copyId } = await mountSwap(true); await act(async () => current.editPhotos([originalId, copyId], () => ({ exposure: 3 }), 'Batch', { coalesceKey: false }));
+    const previous = current.photos; const clone = globalThis.structuredClone; let calls = 0;
+    const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementation(value => { if (++calls === failAt) throw new Error('Sensitive clone detail'); return clone(value); });
+    try { await act(async () => { expect(current.swapBeforeAfter(originalId)).toBe(false); }); } finally { spy.mockRestore(); }
+    expect(current.photos).toBe(previous); expect(current.error).toBe('无法交换修改前后设置，请检查当前照片的调整后重试。');
+    await act(async () => current.undo()); expect(current.photos.map(item => item.edits.exposure)).toEqual([2, 2]);
+  });
+
+  it.each(['undo', 'restore'] as const)('preserves the swap command when a %s clone fails', async action => {
+    const { originalId } = await mountSwap(); await act(async () => current.swapBeforeAfter(originalId)); const previous = current.photos;
+    const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Sensitive clone detail'); });
+    try { await act(async () => { if (action === 'undo') current.undo(); else current.restoreHistory(1); }); } finally { spy.mockRestore(); }
+    expect(current.photos).toBe(previous); expect(current.error).toBe('无法恢复历史设置，当前照片和撤销记录均保持原状。');
+    await act(async () => current.undo()); expect(current.photos[0].edits.exposure).toBe(2); expect(current.photos[0]).not.toHaveProperty('beforeSettings');
+  });
+
+  it('retries a failed save with the complete latest pair after undo', async () => {
+    const { originalId } = await mountSwap(true); const previous = current.photos[0]; vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => { current.swapBeforeAfter(originalId); await expect(current.backupCatalog()).rejects.toThrow('pending'); });
+    expect(current.photos[0].edits.exposure).toBe(-1); expect(current.photos[0].beforeSettings!.exposure).toBe(2); expect(current.saveState).toBe('error');
+    await act(async () => { current.undo(); await current.backupCatalog(); });
+    const writes = vi.mocked(storage.saveCatalogChanges).mock.calls; expect(writes).toHaveLength(2);
+    expect(writes[1][0].upserts![0]).toMatchObject({ edits: previous.edits, beforeSettings: previous.beforeSettings }); expect(writes[1][0].expectedRevision).toBe(4);
+  });
+
+  it.each([false, true])('restores %s custom swaps after a fresh hook mount and keeps default provenance', async custom => {
+    const { originalId } = await mountSwap(custom); const original = current.photos[0];
+    await act(async () => { current.swapBeforeAfter(originalId); await current.backupCatalog(); }); const swapped = current.photos[0];
+    await act(async () => { root!.unmount(); root = undefined; }); container.remove();
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [catalog.hydratePhoto(swapped)], albums: [], presets: [] }); await mount();
+    await act(async () => current.undo()); expect(current.photos[0].edits).toEqual(original.edits); expect(current.photos[0].beforeSettings).toEqual(original.beforeSettings);
+    await act(async () => current.redo()); expect(current.photos[0].edits).toEqual(swapped.edits); expect(current.photos[0].beforeSettings).toEqual(swapped.beforeSettings);
+    await act(async () => current.swapBeforeAfter(originalId)); expect(current.photos[0].edits).toEqual(original.edits); expect(current.photos[0].beforeSettings).toEqual(original.beforeSettings);
+    if (!custom) expect(current.photos[0]).not.toHaveProperty('beforeSettings');
+  });
+});
+
 describe('applying Before to current settings', () => {
   async function mountBefore(custom = false) {
     const original = catalog.applyPhotoEdits(addPhotoSnapshot(photo('original'), 'Saved'), {

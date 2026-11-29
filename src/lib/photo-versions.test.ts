@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyPhotoEdits, createPhotoRecord, hydratePhoto, releasePhoto, restorePhotoHistory } from './catalog';
-import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
+import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, restorePhotoSnapshot, swapPhotoBeforeAfter, updatePhotoSnapshot } from './photo-versions';
 import { defaultEdits } from './defaults';
 import { processPixels } from './image-engine';
 import { createLocalMask } from './local-masks';
@@ -9,6 +9,130 @@ import type { EditSettings } from '../types';
 function photo() {
   return hydratePhoto(createPhotoRecord({ id: 'original', name: 'scene.jpg', blob: new Blob(['pixels'], { type: 'image/jpeg' }), source: '', thumbnail: '', width: 20, height: 10, bytes: 6, mime: 'image/jpeg' }));
 }
+
+describe('persistent Before and After swaps', () => {
+  it('exchanges complete custom parameters with independent nested history checkpoints', () => {
+    const original = photo(); const mask = createLocalMask('brush');
+    mask.strokes = [{ id: 'stroke', mode: 'paint', radius: 0.02, feather: 20, opacity: 90, points: [{ x: 0.25, y: 0.75 }] }];
+    const before = defaultEdits();
+    Object.assign(before, { exposure: -1, rotation: 270, straighten: 3, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, masks: [mask] });
+    before.retouches = [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }];
+    before.channelCurves.blue[0].y = 0.2; before.parametricCurve.shadows = 20;
+    before.colorGrading.shadows.hue = 180; before.perspective.vertical = 10; before.detail.luminanceNoise = 20; before.hsl.red.hue = 30;
+    const edited = applyPhotoEdits(original, { ...before, exposure: 2, rotation: 90 }, 'Initial', 10); edited.beforeSettings = before;
+    const oldAfter = structuredClone(edited.edits); const oldBefore = structuredClone(before);
+    const swapped = swapPhotoBeforeAfter(edited, 20);
+    expect(swapped.edits).toEqual(oldBefore); expect(swapped.beforeSettings).toEqual(oldAfter);
+    expect(swapped.history.at(-1)).toMatchObject({ label: '交换修改前后设置', timestamp: 20, settings: oldBefore, beforeCheckpoint: { epoch: swapped.beforeHistory!.epoch, state: oldAfter } });
+    expect(swapped.beforeHistory!.base).toEqual(oldBefore);
+    const undone = restorePhotoHistory(swapped, 1); expect(undone.edits).toEqual(oldAfter); expect(undone.beforeSettings).toEqual(oldBefore);
+    const redone = restorePhotoHistory(undone, 2); expect(redone.edits).toEqual(oldBefore); expect(redone.beforeSettings).toEqual(oldAfter);
+    swapped.edits.masks[0].strokes![0].points[0].x = 0.9; swapped.edits.retouches[0].source.x = 0.9;
+    swapped.beforeSettings!.crop!.x = 0.4; swapped.beforeSettings!.channelCurves.blue[0].y = 0.8;
+    expect(edited.edits).toEqual(oldAfter); expect(edited.beforeSettings).toEqual(oldBefore);
+    expect(swapped.history.at(-1)!.settings).toEqual(oldBefore); expect(swapped.history.at(-1)!.beforeCheckpoint!.state).toEqual(oldAfter);
+    releasePhoto(original);
+  });
+
+  it.each([false, true])('restores %s custom mode after two swaps and across undo and redo', custom => {
+    const original = applyPhotoEdits(photo(), { exposure: 2, rotation: 90, straighten: 4, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, perspective: { ...defaultEdits().perspective, vertical: 20 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270 };
+    const first = swapPhotoBeforeAfter(original, 20); const second = swapPhotoBeforeAfter(first, 30);
+    expect(second.edits).toEqual(original.edits); expect(second.beforeSettings).toEqual(original.beforeSettings);
+    if (!custom) { expect(second).not.toHaveProperty('beforeSettings'); expect(first.history.at(-1)!.afterBeforeOrigin).toEqual({ kind: 'default', epoch: first.beforeHistory!.epoch }); }
+    const undone = restorePhotoHistory(second, 2); expect(undone.edits).toEqual(first.edits); expect(undone.beforeSettings).toEqual(first.beforeSettings);
+    const redone = restorePhotoHistory(undone, 3); expect(redone.beforeSettings).toEqual(original.beforeSettings);
+    const originalState = restorePhotoHistory(redone, 1); expect(originalState.edits).toEqual(original.edits); expect(originalState.beforeSettings).toEqual(original.beforeSettings);
+    releasePhoto(original);
+  });
+
+  it('does not infer default mode after a real edit but keeps provenance for a no-op and a history jump', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10); const first = swapPhotoBeforeAfter(original, 20);
+    const unchanged = applyPhotoEdits(first, { exposure: 0 }, 'No change', 30);
+    expect(unchanged).toBe(first); expect(swapPhotoBeforeAfter(unchanged, 40)).not.toHaveProperty('beforeSettings');
+    const edited = applyPhotoEdits(first, { exposure: 1 }, 'Exposure', 30);
+    expect(edited.history.at(-1)).not.toHaveProperty('afterBeforeOrigin');
+    expect(swapPhotoBeforeAfter(edited, 40).beforeSettings!.exposure).toBe(1);
+    expect(swapPhotoBeforeAfter(restorePhotoHistory(edited, 2), 50)).not.toHaveProperty('beforeSettings');
+    releasePhoto(original);
+  });
+
+  it.each(['geometry', 'settings', 'epoch'] as const)('does not restore default from invalid %s provenance', invalid => {
+    const original = applyPhotoEdits(photo(), { exposure: 2, rotation: 90 }, 'Initial', 10); const first = swapPhotoBeforeAfter(original, 20);
+    if (invalid === 'geometry') first.beforeSettings = { ...first.beforeSettings!, rotation: 270 };
+    else if (invalid === 'settings') first.edits = { ...first.edits, exposure: 0.5 };
+    else first.history[first.historyIndex] = { ...first.history[first.historyIndex], afterBeforeOrigin: { kind: 'default', epoch: 'old-epoch' } };
+    const second = swapPhotoBeforeAfter(first, 30);
+    expect(second.beforeSettings).toEqual(first.edits); expect(second).toHaveProperty('beforeSettings');
+    releasePhoto(original);
+  });
+
+  it('keeps the exact photo on an equal default or custom swap', () => {
+    const original = photo(); expect(swapPhotoBeforeAfter(original)).toBe(original);
+    const custom = { ...original, beforeSettings: defaultEdits() }; expect(swapPhotoBeforeAfter(custom)).toBe(custom);
+    expect(original).not.toHaveProperty('beforeHistory'); expect(custom).not.toHaveProperty('beforeHistory');
+    releasePhoto(original);
+  });
+
+  it.each(['after', 'history', 'snapshot', 'reset'] as const)('ends an epoch after independently setting Before using %s', source => {
+    const original = addPhotoSnapshot(applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10), 'Saved', 15);
+    const swapped = swapPhotoBeforeAfter(original, 20);
+    const changed = source === 'after' ? copyPhotoEditsToBefore(swapped) : source === 'history' ? copyPhotoHistoryToBefore(swapped, swapped.history[0].id) : source === 'snapshot' ? copyPhotoSnapshotToBefore({ ...swapped, snapshots: [{ ...swapped.snapshots![0], settings: { ...defaultEdits(), exposure: 1 } }] }, swapped.snapshots![0].id) : resetPhotoBeforeSettings(swapped);
+    expect(changed).not.toHaveProperty('beforeHistory'); expect(changed.history).toBe(swapped.history);
+    const undone = restorePhotoHistory(changed, 1); expect(undone.edits).toEqual(original.edits); expect(undone.beforeSettings).toBe(changed.beforeSettings);
+    const redone = restorePhotoHistory(undone, 2); expect(redone.beforeSettings).toBe(changed.beforeSettings);
+    releasePhoto(original);
+  });
+
+  it('uses the new baseline for old history after a later swap epoch', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10); const first = swapPhotoBeforeAfter(original, 20);
+    const handSet = copyPhotoHistoryToBefore(first, first.history[0].id);
+    const edited = applyPhotoEdits(handSet, { exposure: 1 }, 'Exposure', 30); const second = swapPhotoBeforeAfter(edited, 40);
+    expect(second.beforeHistory!.epoch).not.toBe(first.beforeHistory!.epoch);
+    const oldSwap = restorePhotoHistory(second, 2); expect(oldSwap.beforeSettings).toEqual(handSet.beforeSettings);
+    const imported = restorePhotoHistory(second, 0); expect(imported.beforeSettings).toEqual(handSet.beforeSettings);
+    const redone = restorePhotoHistory(imported, 4); expect(redone.edits).toEqual(second.edits); expect(redone.beforeSettings).toEqual(second.beforeSettings);
+    releasePhoto(original);
+  });
+
+  it('keeps both endpoints recoverable when the swap is removed by the 100-entry cap', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 2, rotation: 90 }, 'Initial', 10); let edited = swapPhotoBeforeAfter(original, 20);
+    for (let index = 1; index <= 110; index++) edited = applyPhotoEdits(edited, { contrast: index % 50 }, `Step ${index}`, 100 + index, { coalesce: false });
+    expect(edited.history).toHaveLength(100); expect(edited.history.some(entry => entry.label === '交换修改前后设置')).toBe(false);
+    expect(edited.history[1].beforeCheckpoint!.state).toEqual(original.edits);
+    const imported = restorePhotoHistory(edited, 0); expect(imported).not.toHaveProperty('beforeSettings');
+    const recent = restorePhotoHistory(imported, 1); expect(recent.beforeSettings).toEqual(original.edits);
+    const latest = restorePhotoHistory(imported, 99); expect(latest.beforeSettings).toEqual(original.edits); expect(latest.edits).toEqual(edited.edits);
+    releasePhoto(original);
+  });
+
+  it('rebuilds virtual history without inheriting old epoch or default provenance', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10); const swapped = swapPhotoBeforeAfter(original, 20);
+    const copy = createVirtualPhoto(swapped, [original, swapped], 30);
+    expect(copy).not.toHaveProperty('beforeHistory'); expect(copy.beforeSettings).toEqual(swapped.beforeSettings);
+    expect(copy.history).toHaveLength(1); expect(copy.history[0]).not.toHaveProperty('beforeCheckpoint'); expect(copy.history[0]).not.toHaveProperty('afterBeforeOrigin');
+    const next = swapPhotoBeforeAfter(copy, 40); expect(next.beforeSettings).toEqual(copy.edits); expect(next).toHaveProperty('beforeSettings');
+    releasePhoto(original); releasePhoto(copy);
+  });
+
+  it('deeply hydrates baseline, checkpoint and provenance independently', () => {
+    const original = applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10); const swapped = swapPhotoBeforeAfter(original, 20);
+    const hydrated = hydratePhoto(swapped); hydrated.history.at(-1)!.beforeCheckpoint!.state!.channelCurves.blue[0].y = 0.9;
+    hydrated.history.at(-1)!.afterBeforeOrigin!.epoch = 'changed'; hydrated.beforeHistory!.epoch = 'changed';
+    expect(swapped.history.at(-1)!.beforeCheckpoint!.state!.channelCurves.blue[0].y).toBe(0);
+    expect(swapped.history.at(-1)!.afterBeforeOrigin!.epoch).toBe(swapped.beforeHistory!.epoch);
+    const custom = { ...swapped, beforeHistory: { ...swapped.beforeHistory!, base: defaultEdits() } }; const customHydrated = hydratePhoto(custom);
+    customHydrated.beforeHistory!.base!.crop = { x: 0, y: 0, width: 0.5, height: 1 }; expect(custom.beforeHistory.base.crop).toBeNull();
+    releasePhoto(original); releasePhoto(hydrated); releasePhoto(customHydrated);
+  });
+
+  it.each([1, 2, 3, 4, 5, 6])('does not mutate either endpoint when clone %s fails', failAt => {
+    const original = applyPhotoEdits(photo(), { exposure: 2 }, 'Initial', 10); const saved = structuredClone(original); const clone = globalThis.structuredClone; let calls = 0;
+    const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementation(value => { if (++calls === failAt) throw new Error('Clone failed'); return clone(value); });
+    try { expect(() => swapPhotoBeforeAfter(original, 20)).toThrow('Clone failed'); } finally { spy.mockRestore(); }
+    expect(original).toEqual(saved); releasePhoto(original);
+  });
+});
 
 describe('effective Before parameters', () => {
   it('deeply copies every custom parameter without changing the baseline or current photo', () => {

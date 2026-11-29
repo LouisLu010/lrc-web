@@ -14,6 +14,7 @@ import {
   releasePhoto, restorePhotoHistory, validateImportFile,
 } from './catalog';
 import { defaultEdits } from './defaults';
+import { swapPhotoBeforeAfter } from './photo-versions';
 import type { EditSettings, Photo } from '../types';
 
 vi.mock('exifr', () => ({ parse: vi.fn() }));
@@ -196,6 +197,27 @@ describe('metadata and thumbnail import', () => {
 });
 
 describe('non-destructive edit history', () => {
+  it('keeps swap history separate even when a later edit reuses its label within a gesture', () => {
+    const edited = applyPhotoEdits(photo(), { exposure: 2 }, 'Exposure', 10);
+    const swapped = swapPhotoBeforeAfter(edited, 20);
+    const changed = applyPhotoEdits(swapped, { contrast: 20 }, '交换修改前后设置', 30, { coalesce: true });
+    expect(changed.history).toHaveLength(4); expect(changed.history[2]).toBe(swapped.history[2]);
+    expect(changed.history[3]).not.toHaveProperty('afterBeforeOrigin');
+    expect(changed.history[3].beforeCheckpoint).toEqual(swapped.history[2].beforeCheckpoint);
+    const restored = restorePhotoHistory(changed, 1); expect(restored.edits.exposure).toBe(2); expect(restored).not.toHaveProperty('beforeSettings');
+  });
+
+  it('preserves the current baseline checkpoint when ordinary gestures coalesce', () => {
+    const swapped = swapPhotoBeforeAfter(applyPhotoEdits(photo(), { exposure: 2 }, 'Exposure', 10), 20);
+    const first = applyPhotoEdits(swapped, { contrast: 10 }, 'Contrast', 30);
+    const second = applyPhotoEdits(first, { contrast: 20 }, 'Contrast', 40);
+    expect(second.history).toHaveLength(4); expect(second.history[3].id).toBe(first.history[3].id);
+    expect(second.history[3].beforeCheckpoint!.state).toEqual(swapped.beforeSettings);
+    expect(second.history[3].beforeCheckpoint!.state).not.toBe(swapped.beforeSettings);
+    const restored = restorePhotoHistory(restorePhotoHistory(second, 0), 3);
+    expect(restored.edits.contrast).toBe(20); expect(restored.beforeSettings).toEqual(swapped.beforeSettings);
+  });
+
   it('does not record changes that leave settings unchanged', () => {
     const original = photo();
     expect(applyPhotoEdits(original, { exposure: 0 }, '曝光', 2000)).toBe(original);

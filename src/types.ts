@@ -64,11 +64,15 @@ export interface EditSettings {
   perspective: PerspectiveSettings;
   retouches: RetouchStroke[];
 }
+/** null 保留默认模式；不能替换成显式的默认参数对象。 */
+export type BeforeHistoryState = EditSettings | null;
 export interface EditHistoryEntry {
   id: string;
   label: string;
   timestamp: number;
   settings: EditSettings;
+  beforeCheckpoint?: { epoch: string; state: BeforeHistoryState };
+  afterBeforeOrigin?: { kind: 'default'; epoch: string };
 }
 export interface PhotoSnapshot {
   id: string;
@@ -112,6 +116,7 @@ export interface PhotoRecord {
   copyName?: string;
   snapshots?: PhotoSnapshot[];
   beforeSettings?: EditSettings;
+  beforeHistory?: { epoch: string; base: BeforeHistoryState };
 }
 export interface Photo extends PhotoRecord { url: string }
 export interface Album { id: string; name: string; createdAt: number; smart?: SmartCollectionDefinition }

@@ -140,7 +140,7 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .comparison-layout-button, .before-copy-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 25px; padding: 3px 7px; border-radius: 3px; color: #9999a5; font-size: 10px; white-space: nowrap; }
 .comparison-layout-button:hover, .before-copy-button:hover { background: #36363c; color: #d1d1db; }
 .comparison-layout-button.active { background: #3c4652; color: #b5d6f4; }
-.before-copy-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.before-copy-actions { display: flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 0; }
 @media (max-width: 1200px) { .before-copy-actions .before-copy-button { width: 30px; flex: 0 0 30px; } .before-copy-actions .before-copy-button > span { display: none; } }
 .zoom-controls { font-size: 10px; color: #a1a1ab; }
 .zoom-controls > button:not(.icon-button) { min-width: 32px; }

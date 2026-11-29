@@ -1,11 +1,83 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyPhotoEdits, createPhotoRecord } from './catalog';
-import { applySessionEdit, createEditSession, moveSessionHistory } from './edit-session';
+import { applySessionEdit, applySessionSwap, createEditSession, moveSessionHistory } from './edit-session';
+import { copyPhotoEditsToBefore } from './photo-versions';
 import type { Photo } from '../types';
 
 function photo(id: string): Photo {
   return { ...createPhotoRecord({ id, name: `${id}.jpg`, blob: null, source: `/${id}.jpg`, thumbnail: '', width: 600, height: 400, bytes: 40, mime: 'image/jpeg', importedAt: 1 }), url: `/${id}.jpg` };
 }
+
+describe('atomic swap session commands', () => {
+  it('keeps a swap on one explicit target between batch commands', () => {
+    const original = [photo('a'), photo('b'), photo('c')];
+    const batch = applySessionEdit(original, createEditSession(), ['a', 'b'], () => ({ exposure: 2 }), 'Batch', {}, 10);
+    const swapped = applySessionSwap(batch.photos, batch.session, 'a', 20);
+    expect(swapped.photos.map(item => item.edits.exposure)).toEqual([0, 2, 0]);
+    expect(swapped.photos[0].beforeSettings!.exposure).toBe(2); expect(swapped.photos[1]).not.toHaveProperty('beforeSettings');
+    expect(swapped.session.undo.at(-1)!.targetIds).toEqual(['a']); expect(swapped.session.undo.at(-1)!.coalesceKey).toBe(false);
+    const later = applySessionEdit(swapped.photos, swapped.session, ['a', 'b'], () => ({ contrast: 20 }), 'Later', {}, 30);
+    const undoLater = moveSessionHistory(later.photos, later.session, 'undo'); const undoSwap = moveSessionHistory(undoLater.photos, undoLater.session, 'undo');
+    expect(undoSwap.photos.map(item => item.edits.exposure)).toEqual([2, 2, 0]); expect(undoSwap.photos[0]).not.toHaveProperty('beforeSettings');
+    const undoBatch = moveSessionHistory(undoSwap.photos, undoSwap.session, 'undo'); expect(undoBatch.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+    const redoBatch = moveSessionHistory(undoBatch.photos, undoBatch.session, 'redo'); const redoSwap = moveSessionHistory(redoBatch.photos, redoBatch.session, 'redo');
+    expect(redoSwap.photos[0].beforeSettings!.exposure).toBe(2); expect(redoSwap.photos[0].edits.exposure).toBe(0);
+    expect(moveSessionHistory(redoSwap.photos, redoSwap.session, 'redo').photos.map(item => item.edits.contrast)).toEqual([20, 20, 0]);
+  });
+
+  it('preserves later hand-set Before and the batch session when undoing an old swap', () => {
+    const batch = applySessionEdit([photo('a'), photo('b')], createEditSession(), ['a', 'b'], () => ({ exposure: 2 }), 'Batch', {}, 10);
+    const swapped = applySessionSwap(batch.photos, batch.session, 'a', 20);
+    const handSet = swapped.photos.map(item => item.id === 'a' ? copyPhotoEditsToBefore(item) : item);
+    const undoSwap = moveSessionHistory(handSet, swapped.session, 'undo');
+    expect(undoSwap.status).toBe('applied'); expect(undoSwap.photos[0].beforeSettings!.exposure).toBe(0);
+    const undoBatch = moveSessionHistory(undoSwap.photos, undoSwap.session, 'undo');
+    expect(undoBatch.photos.map(item => item.edits.exposure)).toEqual([0, 0]); expect(undoBatch.photos[0].beforeSettings!.exposure).toBe(0);
+    const redoBatch = moveSessionHistory(undoBatch.photos, undoBatch.session, 'redo'); const redoSwap = moveSessionHistory(redoBatch.photos, redoBatch.session, 'redo');
+    expect(redoSwap.photos[0].edits.exposure).toBe(0); expect(redoSwap.photos[0].beforeSettings!.exposure).toBe(0);
+  });
+
+  it('preserves redo and breaks coalescing on no-op while missing targets preserve the whole session', () => {
+    const first = applySessionEdit([photo('a'), photo('b')], createEditSession(), ['a'], () => ({ exposure: 2 }), 'Exposure', {}, 10);
+    const noOp = applySessionSwap(first.photos, first.session, 'b', 20);
+    expect(noOp.status).toBe('unchanged'); expect(noOp.photos).toBe(first.photos); expect(noOp.session.undo[0].coalesceKey).toBe(false);
+    const next = applySessionEdit(noOp.photos, noOp.session, ['a'], () => ({ exposure: 3 }), 'Exposure', {}, 30);
+    expect(next.session.undo).toHaveLength(2);
+    const undo = moveSessionHistory(next.photos, next.session, 'undo'); const repeated = applySessionSwap(undo.photos, undo.session, 'b', 40);
+    expect(repeated.session.redo).toBe(undo.session.redo); expect(repeated.photos).toBe(undo.photos);
+    const missing = applySessionSwap(undo.photos, undo.session, 'missing', 40);
+    expect(missing.status).toBe('missing'); expect(missing.session).toBe(undo.session); expect(missing.photos).toBe(undo.photos);
+  });
+
+  it('truncates all former batch redo branches only for a real swap', () => {
+    const original = [photo('a'), photo('b'), applyPhotoEdits(photo('c'), { exposure: 1 }, 'Initial', 1)];
+    const batch = applySessionEdit(original, createEditSession(), ['a', 'b'], () => ({ exposure: 2 }), 'Batch', {}, 10);
+    const undone = moveSessionHistory(batch.photos, batch.session, 'undo'); const swapped = applySessionSwap(undone.photos, undone.session, 'c', 20);
+    expect(swapped.photos.map(item => item.history.length)).toEqual([1, 1, 3]); expect(swapped.session.redo).toEqual([]);
+  });
+
+  it('rejects altered checkpoint metadata even when history id and After still match', () => {
+    const original = [applyPhotoEdits(photo('a'), { exposure: 2 }, 'Initial', 1)]; const swapped = applySessionSwap(original, createEditSession(), 'a', 20);
+    const tampered = swapped.photos.map(item => ({ ...item, history: item.history.map((entry, index) => index === item.historyIndex ? { ...entry, beforeCheckpoint: { ...entry.beforeCheckpoint!, state: null } } : entry) }));
+    const result = moveSessionHistory(tampered, swapped.session, 'undo'); expect(result.status).toBe('blocked'); expect(result.photos).toBe(tampered);
+  });
+
+  it('leaves the original photos and redo intact when swap cloning fails', () => {
+    const edited = applySessionEdit([photo('a')], createEditSession(), ['a'], () => ({ exposure: 2 }), 'Initial', {}, 1);
+    const photos = edited.photos; const session = edited.session; const savedPhotos = structuredClone(photos); const savedSession = structuredClone(session);
+    const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Clone failed'); });
+    try { expect(() => applySessionSwap(photos, session, 'a', 20)).toThrow('Clone failed'); } finally { spy.mockRestore(); }
+    expect(photos).toEqual(savedPhotos); expect(session).toEqual(savedSession);
+  });
+
+  it('precomputes all restored batch members before moving the stack if cloning fails', () => {
+    const first = applySessionEdit([photo('a'), photo('b')], createEditSession(), ['a', 'b'], () => ({ exposure: 2 }), 'Batch', {}, 10);
+    const savedPhotos = structuredClone(first.photos); const savedSession = structuredClone(first.session); const clone = globalThis.structuredClone; let calls = 0;
+    const spy = vi.spyOn(globalThis, 'structuredClone').mockImplementation(value => { if (++calls === 2) throw new Error('Clone failed'); return clone(value); });
+    try { expect(() => moveSessionHistory(first.photos, first.session, 'undo')).toThrow('Clone failed'); } finally { spy.mockRestore(); }
+    expect(first.photos).toEqual(savedPhotos); expect(first.session).toEqual(savedSession);
+  });
+});
 
 describe('session edit preparation', () => {
   it('deduplicates and freezes targets, preserves no-op members, and resolves against each target', () => {

@@ -3,7 +3,8 @@ import { hydratePhoto } from './catalog';
 import { createSeedCatalog } from './seed';
 
 export const CATALOG_DB_NAME = 'classic-web-darkroom';
-const DB_VERSION = 1;
+// 旧版本不理解双端历史；升级后拒绝旧标签页重新打开并覆盖这些字段。
+const DB_VERSION = 2;
 type StoredPhoto = Omit<PhotoRecord, 'blob' | 'previewBlob'>;
 interface OriginalRecord { id: string; blob: Blob; previewBlob?: Blob }
 interface CatalogValue<T> { key: string; value: T }
@@ -31,8 +32,10 @@ function openDatabase(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB is unavailable in this browser.'));
       return;
     }
+    let rejected = false;
     const request = indexedDB.open(CATALOG_DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
+      if (rejected) { request.transaction?.abort(); return; }
       const db = request.result;
       if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('originals')) db.createObjectStore('originals', { keyPath: 'id' });
@@ -40,11 +43,12 @@ function openDatabase(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => {
       const db = request.result;
+      if (rejected) { db.close(); return; }
       db.onversionchange = () => { db.close(); connection = undefined; initialization = undefined; };
       resolve(db);
     };
     request.onerror = () => reject(request.error ?? new Error('Could not open the photo catalog.'));
-    request.onblocked = () => reject(new Error('Another tab is blocking the catalog upgrade. Close other tabs and try again.'));
+    request.onblocked = () => { rejected = true; reject(new Error('Another tab is blocking the catalog upgrade. Close other tabs and try again.')); };
   });
   connection.catch(() => { connection = undefined; });
   return connection;
@@ -78,6 +82,7 @@ function stripRuntimePhoto(photo: PhotoRecord): StoredPhoto {
     ...(photo.copyName ? { copyName: photo.copyName } : {}),
     ...(photo.snapshots ? { snapshots: photo.snapshots } : {}),
     ...(photo.beforeSettings !== undefined ? { beforeSettings: photo.beforeSettings } : {}),
+    ...(photo.beforeHistory !== undefined ? { beforeHistory: photo.beforeHistory } : {}),
   };
 }
 

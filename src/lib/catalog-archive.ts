@@ -1,5 +1,5 @@
 import JSZip, { type JSZipObject } from 'jszip';
-import type { Album, PhotoRecord, Preset } from '../types';
+import type { Album, BeforeHistoryState, EditHistoryEntry, PhotoRecord, Preset } from '../types';
 import { createId, fingerprintBlob, makeThumbnail } from './catalog';
 import { validateArchiveEdits } from './edit-validation';
 import { normalizeEdits } from './defaults';
@@ -12,7 +12,7 @@ export const MAX_ARCHIVE_PHOTOS = 1000;
 const MAX_ASSET_BYTES = 150 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const FORMAT = 'classic-web-darkroom';
-const VERSION = 1;
+const VERSION = 2;
 const ASSET_PATH = /^assets\/[a-f0-9]{64}\.bin$/;
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 type JsonObject = Record<string, unknown>;
@@ -40,6 +40,27 @@ function array(value: unknown, maximum: number): unknown[] {
   return value;
 }
 
+function validateBeforeState(value: unknown): BeforeHistoryState {
+  return value === null ? null : validateArchiveEdits(value);
+}
+
+function validateBeforeHistory(value: unknown): NonNullable<PhotoRecord['beforeHistory']> {
+  const record = object(value);
+  return { epoch: string(record.epoch), base: validateBeforeState(record.base) };
+}
+
+function validateBeforeCheckpoint(value: unknown): NonNullable<EditHistoryEntry['beforeCheckpoint']> {
+  const record = object(value);
+  return { epoch: string(record.epoch), state: validateBeforeState(record.state) };
+}
+
+function validateAfterBeforeOrigin(value: unknown, checkpoint: EditHistoryEntry['beforeCheckpoint']): NonNullable<EditHistoryEntry['afterBeforeOrigin']> {
+  const record = object(value);
+  const epoch = string(record.epoch);
+  if (record.kind !== 'default' || checkpoint?.epoch !== epoch) invalid('Invalid Before history origin.');
+  return { kind: 'default', epoch };
+}
+
 function validateAsset(value: unknown): Asset {
   const record = object(value);
   const path = string(record.path);
@@ -52,7 +73,7 @@ function validateAsset(value: unknown): Asset {
 
 function validateManifest(value: unknown): Manifest {
   const record = object(value);
-  if (record.format !== FORMAT || record.version !== VERSION) invalid('This is not a supported Classic Web Darkroom backup. Adobe .lrcat files are not supported.');
+  if (record.format !== FORMAT || (record.version !== 1 && record.version !== VERSION)) invalid('This is not a supported Classic Web Darkroom backup. Adobe .lrcat files are not supported.');
   const albums = array(record.albums, MAX_ARCHIVE_PHOTOS).map(value => {
     const album = object(value); return { id: string(album.id), name: string(album.name, 200), createdAt: number(album.createdAt), ...(album.smart === undefined ? {} : { smart: normalizeSmartCollectionDefinition(album.smart) }) };
   });
@@ -61,10 +82,24 @@ function validateManifest(value: unknown): Manifest {
   const photos = array(record.photos, MAX_ARCHIVE_PHOTOS).map(value => {
     const photo = object(value);
     const history = array(photo.history, 100).map(value => {
-      const entry = object(value); return { id: string(entry.id), label: string(entry.label), timestamp: number(entry.timestamp), settings: validateArchiveEdits(entry.settings) };
+      const entry = object(value);
+      const beforeCheckpoint = entry.beforeCheckpoint === undefined ? undefined : validateBeforeCheckpoint(entry.beforeCheckpoint);
+      return {
+        id: string(entry.id), label: string(entry.label), timestamp: number(entry.timestamp), settings: validateArchiveEdits(entry.settings),
+        ...(beforeCheckpoint ? { beforeCheckpoint } : {}),
+        ...(entry.afterBeforeOrigin === undefined ? {} : { afterBeforeOrigin: validateAfterBeforeOrigin(entry.afterBeforeOrigin, beforeCheckpoint) }),
+      };
     });
     const historyIndex = number(photo.historyIndex, 0, history.length - 1);
     if (!history.length || !Number.isInteger(historyIndex) || new Set(history.map(entry => entry.id)).size !== history.length) invalid();
+    if (record.version === 1 && (photo.beforeHistory !== undefined || history.some(entry => entry.beforeCheckpoint || entry.afterBeforeOrigin))) invalid('Before history requires catalog backup version 2.');
+    const beforeSettings = photo.beforeSettings === undefined ? undefined : validateArchiveEdits(photo.beforeSettings);
+    const beforeHistory = photo.beforeHistory === undefined ? undefined : validateBeforeHistory(photo.beforeHistory);
+    if (beforeHistory) {
+      const checkpoint = history[historyIndex].beforeCheckpoint;
+      const expected = checkpoint?.epoch === beforeHistory.epoch ? checkpoint.state : beforeHistory.base;
+      if (JSON.stringify(beforeSettings ?? null) !== JSON.stringify(expected)) invalid('The current Before settings do not match their history.');
+    }
     const snapshots = array(photo.snapshots ?? [], 100).map(value => {
       const snapshot = object(value); return { id: string(snapshot.id), name: string(snapshot.name, 100), createdAt: number(snapshot.createdAt), settings: validateArchiveEdits(snapshot.settings) };
     });
@@ -93,7 +128,8 @@ function validateManifest(value: unknown): Manifest {
       importedAt: number(photo.importedAt), metadata, rating: number(photo.rating, 0, 5), flag: photo.flag as PhotoRecord['flag'], color: photo.color as PhotoRecord['color'],
       keywords: array(photo.keywords, 1000).map(value => string(value, 200)), albumIds: [...new Set(memberships)], edits: validateArchiveEdits(photo.edits),
       history, historyIndex, snapshots, asset, ...(previewAsset ? { previewAsset } : {}), ...(raw ? { raw } : {}),
-      ...(photo.beforeSettings !== undefined ? { beforeSettings: validateArchiveEdits(photo.beforeSettings) } : {}),
+      ...(beforeSettings === undefined ? {} : { beforeSettings }),
+      ...(beforeHistory === undefined ? {} : { beforeHistory }),
       ...(photo.virtualCopyOf !== undefined ? { virtualCopyOf: string(photo.virtualCopyOf) } : {}), ...(photo.copyName !== undefined ? { copyName: string(photo.copyName, 100) } : {}),
     };
   });
@@ -181,6 +217,7 @@ export async function createCatalogArchive(photos: PhotoRecord[], albums: Album[
       metadata: photo.metadata, rating: photo.rating, flag: photo.flag, color: photo.color, keywords: photo.keywords, albumIds: photo.albumIds,
       edits: photo.edits, history: photo.history, historyIndex: photo.historyIndex, snapshots: photo.snapshots ?? [],
       ...(photo.beforeSettings !== undefined ? { beforeSettings: photo.beforeSettings } : {}),
+      ...(photo.beforeHistory !== undefined ? { beforeHistory: photo.beforeHistory } : {}),
       ...(photo.virtualCopyOf ? { virtualCopyOf: photo.virtualCopyOf } : {}), ...(photo.copyName ? { copyName: photo.copyName } : {}), ...(photo.raw ? { raw: photo.raw } : {}),
       asset: await addAsset(blob, originalMime), ...(photo.previewBlob ? { previewAsset: await addAsset(photo.previewBlob) } : {}),
     });
@@ -247,7 +284,13 @@ export function prepareArchiveMerge(archive: CatalogArchive): CatalogArchive {
         root = photoIds.get(photo.virtualCopyOf) ?? orphanIds.get(photo.virtualCopyOf);
         if (!root) { root = createId('restored-master'); orphanIds.set(photo.virtualCopyOf, root); }
       }
-      return { ...photo, id: photoIds.get(photo.id)!, albumIds: photo.albumIds.map(id => albumIds.get(id)!), ...(root ? { virtualCopyOf: root } : {}), ...(photo.beforeSettings !== undefined ? { beforeSettings: normalizeEdits(photo.beforeSettings) } : {}) };
+      return {
+        ...photo, id: photoIds.get(photo.id)!, albumIds: photo.albumIds.map(id => albumIds.get(id)!),
+        history: structuredClone(photo.history),
+        ...(root ? { virtualCopyOf: root } : {}),
+        ...(photo.beforeSettings !== undefined ? { beforeSettings: normalizeEdits(photo.beforeSettings) } : {}),
+        ...(photo.beforeHistory !== undefined ? { beforeHistory: { epoch: photo.beforeHistory.epoch, base: photo.beforeHistory.base === null ? null : normalizeEdits(photo.beforeHistory.base) } } : {}),
+      };
     }),
   };
 }

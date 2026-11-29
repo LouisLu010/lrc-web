@@ -19,12 +19,14 @@ export function createVirtualPhoto(photo: Photo, siblings: Photo[], now = Date.n
   while (names.has(`副本 ${number}`)) number++;
   const copyName = `副本 ${number}`;
   const settings = normalizeEdits(photo.edits);
-  return hydratePhoto({
+  const copy = {
     ...photo, id: createId('virtual'), copyName, virtualCopyOf: root, importedAt: now,
     edits: settings, keywords: [...photo.keywords], albumIds: [...photo.albumIds], metadata: { ...photo.metadata },
     snapshots: structuredClone(photo.snapshots ?? []),
     history: [{ id: createId('history'), label: '创建虚拟副本', timestamp: now, settings: normalizeEdits(settings) }], historyIndex: 0,
-  });
+  };
+  delete copy.beforeHistory;
+  return hydratePhoto(copy);
 }
 
 export function addPhotoSnapshot(photo: Photo, name: string, now = Date.now()): Photo {
@@ -54,7 +56,9 @@ export function updatePhotoSnapshot(photo: Photo, id: string): Photo {
 function copyPhotoSettingsToBefore(photo: Photo, settings: EditSettings): Photo {
   const beforeSettings = normalizeEdits(settings);
   if (photo.beforeSettings !== undefined && JSON.stringify(normalizeEdits(photo.beforeSettings)) === JSON.stringify(beforeSettings)) return photo;
-  return { ...photo, beforeSettings };
+  const updated = { ...photo, beforeSettings };
+  delete updated.beforeHistory;
+  return updated;
 }
 
 export function copyPhotoSnapshotToBefore(photo: Photo, id: string): Photo {
@@ -82,7 +86,28 @@ export function resetPhotoBeforeSettings(photo: Photo): Photo {
   if (photo.beforeSettings === undefined) return photo;
   const updated = { ...photo };
   delete updated.beforeSettings;
+  delete updated.beforeHistory;
   return updated;
+}
+
+/** 两端与历史一起计算；独立修改 Before 会结束旧交换基准，普通撤销继续保留新基准。 */
+export function swapPhotoBeforeAfter(photo: Photo, now = Date.now()): Photo {
+  const after = normalizeEdits(photo.edits);
+  const before = resolvePhotoBeforeEdits(photo);
+  if (JSON.stringify(after) === JSON.stringify(before)) return photo;
+  const beforeHistory = photo.beforeHistory ?? { epoch: createId('before'), base: photo.beforeSettings === undefined ? null : normalizeEdits(photo.beforeSettings) };
+  const current = photo.history[photo.historyIndex];
+  const origin = current?.afterBeforeOrigin;
+  const restoreDefault = origin?.kind === 'default' && origin.epoch === photo.beforeHistory?.epoch &&
+    JSON.stringify(after) === JSON.stringify(normalizeEdits(current.settings)) &&
+    JSON.stringify(after) === JSON.stringify(resolvePhotoBeforeEdits({ ...photo, edits: before, beforeSettings: undefined }));
+  const source: Photo = { ...photo, beforeHistory, beforeSettings: after };
+  if (restoreDefault) delete source.beforeSettings;
+  const swapped = applyPhotoEdits(source, before, '交换修改前后设置', now, { coalesce: false });
+  if (photo.beforeSettings === undefined) {
+    swapped.history = swapped.history.map((entry, index) => index === swapped.historyIndex ? { ...entry, afterBeforeOrigin: { kind: 'default', epoch: beforeHistory.epoch } } : entry);
+  }
+  return swapped;
 }
 
 export function restorePhotoSnapshot(photo: Photo, id: string, now = Date.now()): Photo {

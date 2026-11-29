@@ -5,7 +5,7 @@ import { createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePh
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
 import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, updatePhotoSnapshot } from '../lib/photo-versions';
-import { applySessionEdit, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
+import { applySessionEdit, applySessionSwap, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
 import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
 import { MAX_USER_PRESETS, PresetLibrarySizeError, validateUserPresetLibrary, validateUserPresets } from '../lib/user-presets';
@@ -306,29 +306,39 @@ export function useCatalog() {
     const id = selectedRef.current;
     const photo = photosRef.current.find(item => item.id === id);
     if (!photo || !Number.isInteger(index) || index < 0 || index >= photo.history.length) return;
-    setEditSession(createEditSession());
-    publishPhotos(current => current.map(item => item.id === id ? restorePhotoHistory(item, index) : item), true);
+    try {
+      const restored = restorePhotoHistory(photo, index);
+      const next = photosRef.current.map(item => item.id === id ? restored : item);
+      setEditSession(createEditSession());
+      publishPhotos(next, true);
+    } catch { setError('无法恢复历史设置，当前照片和撤销记录均保持原状。'); }
   }, [ensureWritable, publishPhotos, setEditSession]);
 
   const moveHistory = useCallback((direction: 'undo' | 'redo') => {
     if (!ensureWritable()) return;
     asyncGeneration.current++;
-    const result = moveSessionHistory(photosRef.current, editSession.current, direction);
-    setEditSession(result.session);
-    if (result.status === 'blocked') { setError('原批次中的照片或历史已变化，无法完整撤销或重做。请在历史面板中选择需要恢复的步骤。'); return; }
-    if (result.status === 'applied') { publishPhotos(result.photos, true); return; }
-    if (!editSession.current.legacyHistory) return;
-    const photo = photosRef.current.find(item => item.id === selectedRef.current);
-    if (!photo) return;
-    const index = photo.historyIndex + (direction === 'undo' ? -1 : 1);
-    if (index < 0 || index >= photo.history.length) return;
-    // 退回载入前的逐图历史时，移除未应用批次的重做分支，避免日后只重放半批。
-    const redoIds = new Set(editSession.current.redo.flatMap(command => command.targetIds));
-    setEditSession(createEditSession());
-    publishPhotos(current => current.map(item => {
-      const retained = redoIds.has(item.id) && item.historyIndex < item.history.length - 1 ? { ...item, history: item.history.slice(0, item.historyIndex + 1) } : item;
-      return item.id === photo.id ? restorePhotoHistory(retained, index) : retained;
-    }), true);
+    try {
+      const result = moveSessionHistory(photosRef.current, editSession.current, direction);
+      if (result.status === 'blocked') {
+        setEditSession(result.session);
+        setError('原批次中的照片或历史已变化，无法完整撤销或重做。请在历史面板中选择需要恢复的步骤。');
+        return;
+      }
+      if (result.status === 'applied') { setEditSession(result.session); publishPhotos(result.photos, true); return; }
+      if (!editSession.current.legacyHistory) return;
+      const photo = photosRef.current.find(item => item.id === selectedRef.current);
+      if (!photo) return;
+      const index = photo.historyIndex + (direction === 'undo' ? -1 : 1);
+      if (index < 0 || index >= photo.history.length) return;
+      // 退回载入前的逐图历史时，移除未应用批次的重做分支，避免日后只重放半批。
+      const redoIds = new Set(editSession.current.redo.flatMap(command => command.targetIds));
+      const next = photosRef.current.map(item => {
+        const retained = redoIds.has(item.id) && item.historyIndex < item.history.length - 1 ? { ...item, history: item.history.slice(0, item.historyIndex + 1) } : item;
+        return item.id === photo.id ? restorePhotoHistory(retained, index) : retained;
+      });
+      setEditSession(createEditSession());
+      publishPhotos(next, true);
+    } catch { setError('无法恢复历史设置，当前照片和撤销记录均保持原状。'); }
   }, [ensureWritable, publishPhotos, setEditSession]);
 
   const undo = useCallback(() => { moveHistory('undo'); }, [moveHistory]);
@@ -539,6 +549,23 @@ export function useCatalog() {
     return result !== 'failed';
   }, [ensureWritable, commitEdits]);
 
+  const swapBeforeAfter = useCallback((photoId: string): boolean => {
+    if (!ensureWritable()) return false;
+    if (busyRef.current) { setError('正在导入照片或恢复目录，请等待完成后再修改照片版本。'); return false; }
+    if (!photosRef.current.some(photo => photo.id === photoId)) { setError('目标照片已不存在，请重新选择。'); return false; }
+    asyncGeneration.current++;
+    try {
+      const result = applySessionSwap(photosRef.current, editSession.current, photoId);
+      if (result.status === 'missing') return false;
+      setEditSession(result.session);
+      if (result.status === 'applied') publishPhotos(result.photos, true);
+      return true;
+    } catch {
+      setError('无法交换修改前后设置，请检查当前照片的调整后重试。');
+      return false;
+    }
+  }, [ensureWritable, publishPhotos, setEditSession]);
+
   const deleteSnapshot = useCallback((id: string) => {
     const selected = selectedRef.current;
     setPhotos(current => current.map(photo => photo.id === selected ? removePhotoSnapshot(photo, id) : photo));
@@ -619,7 +646,7 @@ export function useCatalog() {
     activePhoto,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, editPhotos, runAsyncEdits, undo, redo, canUndo, canRedo, restoreHistory, resetEdits,
-    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, setSnapshotAsBefore, resetBeforeSettings, copyAfterToBefore, setHistoryAsBefore, copyBeforeToAfter, deleteSnapshot,
+    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, setSnapshotAsBefore, resetBeforeSettings, copyAfterToBefore, setHistoryAsBefore, copyBeforeToAfter, swapBeforeAfter, deleteSnapshot,
     backupCatalog, restoreCatalog,
     saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,
   };

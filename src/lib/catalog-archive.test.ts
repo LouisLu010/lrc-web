@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyPhotoEdits, createPhotoRecord, hydratePhoto, makeThumbnail, releasePhoto, restorePhotoHistory } from './catalog';
 import { createCatalogArchive, MAX_ARCHIVE_BYTES, prepareArchiveMerge, readCatalogArchive, validateArchiveEdits } from './catalog-archive';
 import { defaultEdits } from './defaults';
-import { resolvePhotoBeforeEdits } from './photo-versions';
+import { copyPhotoEditsToBefore, resolvePhotoBeforeEdits, swapPhotoBeforeAfter } from './photo-versions';
 import { applySessionEdit, createEditSession } from './edit-session';
 import type { EditSettings, PhotoRecord } from '../types';
 
@@ -24,6 +24,88 @@ async function changeArchive(blob: Blob, change: (manifest: any, zip: JSZip) => 
 beforeEach(() => { vi.mocked(makeThumbnail).mockReset(); vi.mocked(makeThumbnail).mockResolvedValue({ width: 320, height: 240, thumbnail: 'data:image/jpeg;base64,new' }); });
 
 describe('complete catalog archives', () => {
+  it.each([false, true])('round trips %s custom Swap endpoints and restores both sides after merging and another backup', async custom => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };
+    const swapped = swapPhotoBeforeAfter(original, 20); const archive = await createCatalogArchive([swapped], []);
+    const zip = await JSZip.loadAsync(await archive.arrayBuffer()); expect(JSON.parse(await zip.file('manifest.json')!.async('string')).version).toBe(2);
+    const restored = await readCatalogArchive(archive); const firstMerge = prepareArchiveMerge(restored); const otherMerge = prepareArchiveMerge(restored);
+    const target = hydratePhoto(firstMerge.photos[0]); expect(target.beforeHistory).toEqual(swapped.beforeHistory); expect(target.history).toEqual(swapped.history);
+    expect(target.id).not.toBe(original.id); expect(target.edits).toEqual(resolvePhotoBeforeEdits(original)); expect(target.beforeSettings).toEqual(original.edits);
+    const undone = restorePhotoHistory(target, target.historyIndex - 1);
+    expect(undone.edits).toEqual(original.edits); expect(undone.beforeSettings).toEqual(original.beforeSettings);
+    const undoneArchive = await readCatalogArchive(await createCatalogArchive([undone], [])); const loaded = hydratePhoto(undoneArchive.photos[0]);
+    const redone = restorePhotoHistory(loaded, loaded.historyIndex + 1);
+    expect(redone.edits).toEqual(swapped.edits); expect(redone.beforeSettings).toEqual(swapped.beforeSettings);
+    const twice = swapPhotoBeforeAfter(redone, 30); expect(twice.edits).toEqual(original.edits); expect(twice.beforeSettings).toEqual(original.beforeSettings);
+    if (!custom) expect(twice).not.toHaveProperty('beforeSettings');
+    firstMerge.photos[0].history.at(-1)!.beforeCheckpoint!.state!.crop!.x = 0.4;
+    for (const source of [swapped, restored.photos[0], otherMerge.photos[0], target]) expect(source.history.at(-1)!.beforeCheckpoint!.state!.crop!.x).toBe(0.1);
+    if (custom) {
+      firstMerge.photos[0].beforeHistory!.base!.crop!.x = 0.4;
+      for (const source of [swapped, restored.photos[0], otherMerge.photos[0], target]) expect(source.beforeHistory!.base!.crop!.x).toBe(0.2);
+    }
+    [original, target, loaded].forEach(releasePhoto);
+  });
+
+  it('preserves a newer independent baseline and inactive Swap checkpoints in version 2 backups', async () => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2 }, 'Initial', 10);
+    const maintained = copyPhotoEditsToBefore(applyPhotoEdits(swapPhotoBeforeAfter(original, 20), { exposure: 1 }, 'After swap', 30));
+    const archive = await readCatalogArchive(await createCatalogArchive([maintained], [])); const target = hydratePhoto(archive.photos[0]);
+    expect(target).not.toHaveProperty('beforeHistory'); expect(target.history[2].beforeCheckpoint).toBeDefined();
+    expect(restorePhotoHistory(target, 0).beforeSettings).toEqual(maintained.beforeSettings);
+    [original, target].forEach(releasePhoto);
+  });
+
+  it('accepts a genuine version 1 backup and refuses falsely downgraded Swap metadata', async () => {
+    const legacy = await changeArchive(await createCatalogArchive([photo()], []), manifest => { manifest.version = 1; });
+    const restored = await readCatalogArchive(legacy); expect(restored.photos[0]).not.toHaveProperty('beforeHistory');
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 1 }, 'Initial', 10);
+    const current = await createCatalogArchive([swapPhotoBeforeAfter(original, 20)], []);
+    vi.mocked(makeThumbnail).mockClear();
+    await expect(readCatalogArchive(await changeArchive(current, manifest => { manifest.version = 1; }))).rejects.toThrow('version 2');
+    expect(makeThumbnail).not.toHaveBeenCalled(); releasePhoto(original);
+  });
+
+  it.each([
+    { epoch: '', base: null }, { epoch: 'e' }, { epoch: 'e', base: [] },
+    { epoch: 'e', base: { exposure: 'invalid' } }, { epoch: 'e'.repeat(501), base: null }, null,
+  ])('rejects malformed Before history %j before decoding', async beforeHistory => {
+    const archive = await createCatalogArchive([photo()], []);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].beforeHistory = beforeHistory; }))).rejects.toThrow();
+    expect(makeThumbnail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { epoch: '', state: null }, { epoch: 'e' }, { epoch: 'e', state: 'invalid' },
+    { epoch: 'e', state: { crop: { x: 0 } } }, { epoch: 'e'.repeat(501), state: null }, null,
+  ])('rejects malformed Before checkpoint %j before decoding', async beforeCheckpoint => {
+    const archive = await createCatalogArchive([photo()], []);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].history[0].beforeCheckpoint = beforeCheckpoint; }))).rejects.toThrow();
+    expect(makeThumbnail).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { kind: 'custom', epoch: 'e' }, { kind: 'default', epoch: '' }, { kind: 'default', epoch: 'other' }, { kind: 'default' }])('rejects malformed default origin %j before decoding', async afterBeforeOrigin => {
+    const archive = await createCatalogArchive([photo()], []);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { Object.assign(manifest.photos[0].history[0], { beforeCheckpoint: { epoch: 'e', state: null }, afterBeforeOrigin }); }))).rejects.toThrow();
+    expect(makeThumbnail).not.toHaveBeenCalled();
+  });
+
+  it('rejects inconsistent active baselines while accepting inactive epochs and normalized older parameters', async () => {
+    const archive = await createCatalogArchive([photo()], []);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].beforeHistory = { epoch: 'e', base: { exposure: 1 } }; }))).rejects.toThrow('do not match');
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => {
+      manifest.photos[0].beforeHistory = { epoch: 'e', base: null }; manifest.photos[0].history[0].beforeCheckpoint = { epoch: 'e', state: { exposure: 1 } };
+    }))).rejects.toThrow('do not match');
+    expect(makeThumbnail).not.toHaveBeenCalled();
+    const restored = await readCatalogArchive(await changeArchive(archive, manifest => {
+      const photo = manifest.photos[0]; photo.beforeSettings = { exposure: 1 }; photo.beforeHistory = { epoch: 'new', base: { exposure: 1 } };
+      photo.history[0].beforeCheckpoint = { epoch: 'old', state: null };
+    }));
+    expect(restored.photos[0].beforeHistory!.base).toEqual({ ...defaultEdits(), exposure: 1 });
+    expect(restored.photos[0].history[0].beforeCheckpoint).toEqual({ epoch: 'old', state: null });
+  });
+
   it.each([false, true])('round trips %s custom Before applications with undoable After history and an unchanged baseline', async custom => {
     const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, straighten: 8, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
     if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };

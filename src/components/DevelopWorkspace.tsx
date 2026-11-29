@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { ArrowLeftToLine, ArrowRightToLine, Columns2, Crop as CropIcon, Flag, Grid2X2, Image as ImageIcon, Minus, Plus, RotateCcw, RotateCw, Maximize2, Rows2 } from 'lucide-react';
+import { ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, Columns2, Crop as CropIcon, Flag, Grid2X2, Image as ImageIcon, Minus, Plus, RotateCcw, RotateCw, Maximize2, Rows2 } from 'lucide-react';
 import type { Crop, EditSettings, Photo, PhotoRecord } from '../types';
 import type { EditTool } from './Inspector';
 import { PhotoCanvas, type PhotoRenderHandler } from './PhotoCanvas';
@@ -31,6 +31,7 @@ interface Props {
   canWrite: boolean;
   onCopyAfterToBefore: () => void;
   onCopyBeforeToAfter: () => void;
+  onSwapBeforeAfter: () => void;
   tool: EditTool;
   cropRatio: number;
   cropResetVersion: number;
@@ -54,7 +55,7 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
+export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, onSwapBeforeAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
   const [viewport, setViewport] = useState(FIT_VIEWPORT);
   const [comparisonViewport, setComparisonViewport] = useState(FIT_VIEWPORT);
   const zoom = viewport.zoom;
@@ -152,6 +153,7 @@ export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, 
       <div className="before-copy-actions" role="group" aria-label="复制修改前后设置">
         <button className="before-copy-button" aria-label="将当前设置用作修改前" title="将当前修改后的设置用作修改前基准" disabled={!canWrite} onClick={() => { if (canWrite) onCopyAfterToBefore(); }}><ArrowLeftToLine size={13} /><span>当前设置 → 修改前</span></button>
         <button className="before-copy-button" aria-label="将修改前设置应用到当前照片" title="将修改前基准应用到当前照片的修改后设置，可撤销" disabled={!canWrite} onClick={() => { if (canWrite) onCopyBeforeToAfter(); }}><ArrowRightToLine size={13} /><span>修改前 → 当前设置</span></button>
+        <button className="before-copy-button" aria-label="交换修改前和修改后设置" title="交换修改前基准与当前照片的修改后设置，可撤销" disabled={!canWrite} onClick={() => { if (canWrite) onSwapBeforeAfter(); }}><ArrowLeftRight size={13} /><span>交换</span></button>
       </div>
     </div>}
   </main>;

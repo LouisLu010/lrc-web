@@ -52,7 +52,7 @@ beforeEach(() => {
     photos: [photo], activePhoto: photo, selectedId: photo.id, setSelectedId: vi.fn(), ready: true, busy: false,
     albums: [], presets: [], canWrite: true, saveState: 'saved', error: null, canUndo: true, canRedo: true,
     setError: vi.fn(), undo: vi.fn(), redo: vi.fn(), restoreHistory: vi.fn(), editPhotos: vi.fn(),
-    copyAfterToBefore: vi.fn(() => true), copyBeforeToAfter: vi.fn(() => true), setHistoryAsBefore: vi.fn(() => true), setSnapshotAsBefore: vi.fn(() => true),
+    copyAfterToBefore: vi.fn(() => true), copyBeforeToAfter: vi.fn(() => true), swapBeforeAfter: vi.fn(() => true), setHistoryAsBefore: vi.fn(() => true), setSnapshotAsBefore: vi.fn(() => true),
     resetBeforeSettings: vi.fn(), createSnapshot: vi.fn(), deleteSnapshot: vi.fn(), renameSnapshot: vi.fn(), updateSnapshot: vi.fn(),
   } as unknown as ReturnType<typeof useCatalog>;
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
@@ -140,6 +140,32 @@ describe('Develop Before app integration', () => {
     if (condition === 'missing') expect(catalog.copyBeforeToAfter).toHaveBeenCalledExactlyOnceWith('a');
     else expect(catalog.copyBeforeToAfter).not.toHaveBeenCalled();
     expect(catalog.editPhotos).not.toHaveBeenCalled();
+  });
+
+  it('swaps only the active photo with Auto Sync enabled and preserves comparison direction/mode', async () => {
+    catalog = { ...catalog, photos: [catalog.activePhoto!, makePhoto('b')] }; await render(); await key('a', { ctrlKey: true });
+    await act(async () => filmstrip.onAutoSync(true)); expect(filmstrip.autoSync).toBe(true); expect(filmstrip.selectedIds).toEqual(['a', 'b']);
+    await act(async () => develop.onComparisonLayoutChange('top-bottom')); await act(async () => develop.onComparisonModeChange('split'));
+    await key('\\'); await act(async () => button('打开目录面板').click()); expect(container.querySelector('.mobile-sidebar-open')).not.toBeNull();
+    await act(async () => develop.onSwapBeforeAfter());
+    expect(catalog.swapBeforeAfter).toHaveBeenCalledExactlyOnceWith('a'); expect(catalog.copyAfterToBefore).not.toHaveBeenCalled(); expect(catalog.copyBeforeToAfter).not.toHaveBeenCalled(); expect(catalog.editPhotos).not.toHaveBeenCalled();
+    expect(develop.view).toBe('compare'); expect(develop.tool).toBe('adjust'); expect(develop.comparisonLayout).toBe('top-bottom'); expect(develop.comparisonMode).toBe('split');
+    expect(container.querySelector('.mobile-sidebar-open')).toBeNull(); expect(filmstrip.selectedIds).toEqual(['a', 'b']); expect(filmstrip.autoSync).toBe(true);
+  });
+
+  it.each(['readonly', 'busy', 'failed', 'no-photo'] as const)('does not swap or change comparison state when %s', async condition => {
+    if (condition === 'readonly') catalog = { ...catalog, canWrite: false };
+    if (condition === 'busy') catalog = { ...catalog, busy: true };
+    if (condition === 'failed') vi.mocked(catalog.swapBeforeAfter).mockReturnValue(false);
+    if (condition === 'no-photo') catalog = { ...catalog, activePhoto: null, selectedId: null, photos: [] };
+    await render(); await act(async () => develop.onComparisonLayoutChange('top-bottom')); await act(async () => develop.onComparisonModeChange('split'));
+    await act(async () => develop.onViewChange('before')); await act(async () => button('打开调整面板').click());
+    await act(async () => develop.onSwapBeforeAfter());
+    expect(develop.view).toBe('before'); expect(develop.comparisonLayout).toBe('top-bottom'); expect(develop.comparisonMode).toBe('split');
+    expect(container.querySelector('.mobile-inspector-open')).not.toBeNull();
+    if (condition === 'failed') expect(catalog.swapBeforeAfter).toHaveBeenCalledExactlyOnceWith('a');
+    else expect(catalog.swapBeforeAfter).not.toHaveBeenCalled();
+    expect(catalog.copyAfterToBefore).not.toHaveBeenCalled(); expect(catalog.copyBeforeToAfter).not.toHaveBeenCalled(); expect(catalog.editPhotos).not.toHaveBeenCalled();
   });
 
   it.each(['readonly', 'busy', 'missing'] as const)('does not enter comparison after a %s baseline write', async condition => {

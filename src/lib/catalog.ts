@@ -132,9 +132,14 @@ export function hydratePhoto(record: PhotoRecord): Photo {
   return {
     ...record,
     edits: normalizeEdits(record.edits),
-    history: record.history.map(entry => ({ ...entry, settings: normalizeEdits(entry.settings) })),
+    history: record.history.map(entry => ({
+      ...entry, settings: normalizeEdits(entry.settings),
+      ...(entry.beforeCheckpoint ? { beforeCheckpoint: { epoch: entry.beforeCheckpoint.epoch, state: entry.beforeCheckpoint.state === null ? null : normalizeEdits(entry.beforeCheckpoint.state) } } : {}),
+      ...(entry.afterBeforeOrigin ? { afterBeforeOrigin: { ...entry.afterBeforeOrigin } } : {}),
+    })),
     snapshots: record.snapshots?.map(snapshot => ({ ...snapshot, settings: normalizeEdits(snapshot.settings) })),
     ...(record.beforeSettings !== undefined ? { beforeSettings: normalizeEdits(record.beforeSettings) } : {}),
+    ...(record.beforeHistory ? { beforeHistory: { epoch: record.beforeHistory.epoch, base: record.beforeHistory.base === null ? null : normalizeEdits(record.beforeHistory.base) } } : {}),
     url: record.previewBlob ? URL.createObjectURL(record.previewBlob) : record.blob ? URL.createObjectURL(record.blob) : record.source,
   };
 }
@@ -149,8 +154,11 @@ export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, labe
   const history = photo.history.slice(0, photo.historyIndex + 1);
   const last = history.at(-1);
   const completedGesture = label === '绘制蒙版' || label === '移动蒙版' || label === '绘制参数曲线' || label.startsWith('绘制曲线：');
-  const canCoalesce = (options.coalesce ?? !completedGesture) && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
-  const entry = { id: canCoalesce && last ? last.id : createId('history'), label, timestamp: now, settings: structuredClone(edits) };
+  const canCoalesce = (options.coalesce ?? !completedGesture) && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && last.label !== '交换修改前后设置' && now - last.timestamp <= 800 && now >= last.timestamp;
+  const entry = {
+    id: canCoalesce && last ? last.id : createId('history'), label, timestamp: now, settings: structuredClone(edits),
+    ...(photo.beforeHistory ? { beforeCheckpoint: { epoch: photo.beforeHistory.epoch, state: photo.beforeSettings === undefined ? null : normalizeEdits(photo.beforeSettings) } } : {}),
+  };
   if (canCoalesce) history[history.length - 1] = entry;
   else history.push(entry);
   // 原始导入状态始终可恢复，其余仅保留最近的 99 个步骤。
@@ -160,7 +168,15 @@ export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, labe
 
 export function restorePhotoHistory(photo: Photo, index: number): Photo {
   if (!Number.isInteger(index) || index < 0 || index >= photo.history.length || index === photo.historyIndex) return photo;
-  return { ...photo, edits: normalizeEdits(photo.history[index].settings), historyIndex: index };
+  const entry = photo.history[index];
+  const restored = { ...photo, edits: normalizeEdits(entry.settings), historyIndex: index };
+  if (photo.beforeHistory) {
+    // 同一交换基准内直接恢复双端；更早或被裁剪的历史使用该基准的起点。
+    const state = entry.beforeCheckpoint?.epoch === photo.beforeHistory.epoch ? entry.beforeCheckpoint.state : photo.beforeHistory.base;
+    if (state === null) delete restored.beforeSettings;
+    else restored.beforeSettings = normalizeEdits(state);
+  }
+  return restored;
 }
 
 export function normalizePhotoPatch(patch: Partial<PhotoRecord>): Partial<PhotoRecord> {

@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class { constructor(private callback: ResizeObserverCallback) {} observe(target: Element) { this.callback([{ target, contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver); } disconnect() {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container); instanceCount = 0; rendered.clear();
-  props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), comparisonMode: 'full', onComparisonModeChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), onCopyBeforeToAfter: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
+  props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), comparisonMode: 'full', onComparisonModeChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), onCopyBeforeToAfter: vi.fn(), onSwapBeforeAfter: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -126,6 +126,8 @@ describe('Develop Before comparison', () => {
     await act(async () => button('将当前设置用作修改前').click()); expect(props.onCopyAfterToBefore).not.toHaveBeenCalled();
     expect(button('将修改前设置应用到当前照片').disabled).toBe(true);
     await act(async () => button('将修改前设置应用到当前照片').click()); expect(props.onCopyBeforeToAfter).not.toHaveBeenCalled();
+    expect(button('交换修改前和修改后设置').disabled).toBe(true);
+    await act(async () => button('交换修改前和修改后设置').click()); expect(props.onSwapBeforeAfter).not.toHaveBeenCalled();
     await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenCalledWith('before');
     await render({ photo: null }); expect(button('仅修改前').disabled).toBe(true); expect(button('修改前后对比').disabled).toBe(true);
     expect(container.querySelector('.before-comparison-toolbar')).toBeNull();
@@ -134,10 +136,22 @@ describe('Develop Before comparison', () => {
   it('keeps the two copy directions separate and does not change the comparison viewport itself', async () => {
     await render({ comparisonLayout: 'top-bottom', comparisonMode: 'split' }); await act(async () => button('放大照片').click());
     const target = button('将修改前设置应用到当前照片'); expect(target.textContent).toBe('修改前 → 当前设置'); expect(target.title).toContain('可撤销');
-    expect(target.parentElement?.getAttribute('aria-label')).toBe('复制修改前后设置'); expect(target.parentElement?.querySelectorAll('button')).toHaveLength(2);
+    expect(target.parentElement?.getAttribute('aria-label')).toBe('复制修改前后设置'); expect(target.parentElement?.querySelectorAll('button')).toHaveLength(3);
     await act(async () => target.click()); expect(props.onCopyBeforeToAfter).toHaveBeenCalledOnce(); expect(props.onCopyAfterToBefore).not.toHaveBeenCalled();
+    expect(props.onSwapBeforeAfter).not.toHaveBeenCalled();
     expect(props.onEdit).not.toHaveBeenCalled(); expect(props.onViewChange).not.toHaveBeenCalled(); expect(props.onComparisonLayoutChange).not.toHaveBeenCalled();
     expect(container.querySelector('.comparison-mode-split.comparison-top-bottom')!.getAttribute('data-zoom')).toBe('1.5');
+  });
+
+  it('keeps swapping distinct from copying without changing the comparison viewport', async () => {
+    await render({ comparisonLayout: 'top-bottom', comparisonMode: 'split' }); await act(async () => button('放大照片').click());
+    const previousCanvases = canvases(); const target = button('交换修改前和修改后设置');
+    expect(target.textContent).toBe('交换'); expect(target.title).toContain('可撤销');
+    expect(target.parentElement?.lastElementChild).toBe(target);
+    await act(async () => target.click());
+    expect(props.onSwapBeforeAfter).toHaveBeenCalledOnce(); expect(props.onCopyAfterToBefore).not.toHaveBeenCalled(); expect(props.onCopyBeforeToAfter).not.toHaveBeenCalled();
+    expect(props.onEdit).not.toHaveBeenCalled(); expect(props.onViewChange).not.toHaveBeenCalled(); expect(props.onComparisonLayoutChange).not.toHaveBeenCalled(); expect(props.onComparisonModeChange).not.toHaveBeenCalled();
+    expect(container.querySelector('.comparison-mode-split.comparison-top-bottom')!.getAttribute('data-zoom')).toBe('1.5'); expect(canvases()).toEqual(previousCanvases);
   });
 
   it('zooms both comparison images from Fit to 4× without changing canvas identity or callbacks', async () => {

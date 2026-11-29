@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyPhotoEdits, createPhotoRecord, hydratePhoto, releasePhoto, restorePhotoHistory } from './catalog';
 import { defaultEdits } from './defaults';
-import { resetPhotoBeforeSettings, resolvePhotoBeforeEdits } from './photo-versions';
+import { copyPhotoEditsToBefore, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, swapPhotoBeforeAfter } from './photo-versions';
 import { applySessionEdit, createEditSession } from './edit-session';
 import { createSeedCatalog } from './seed';
 import { CATALOG_DB_NAME, CatalogConflictError, closeCatalog, deletePhoto, loadCatalog, saveAlbums, saveCatalogChanges, savePhoto } from './storage';
@@ -47,6 +47,78 @@ beforeEach(async () => {
 afterEach(async () => { await closeCatalog(); vi.restoreAllMocks(); });
 
 describe('local catalog persistence', () => {
+  it.each([false, true])('persists %s custom Swap endpoints, default origin and consecutive swap modes across reconnects', async custom => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };
+    const swapped = swapPhotoBeforeAfter(original, 20);
+    await savePhoto(swapped); await closeCatalog();
+    const first = await loadCatalog(); const loaded = first.photos[0];
+    expect(loaded.beforeHistory).toEqual(swapped.beforeHistory); expect(loaded.history).toEqual(swapped.history);
+    expect(loaded.edits).toEqual(resolvePhotoBeforeEdits(original)); expect(loaded.beforeSettings).toEqual(original.edits);
+    const undone = restorePhotoHistory(loaded, loaded.historyIndex - 1);
+    expect(undone.edits).toEqual(original.edits); expect(undone.beforeSettings).toEqual(original.beforeSettings);
+    if (!custom) expect(undone).not.toHaveProperty('beforeSettings');
+    await savePhoto(undone); first.photos.forEach(releasePhoto); await closeCatalog();
+    const second = await loadCatalog(); const redone = restorePhotoHistory(second.photos[0], second.photos[0].historyIndex + 1);
+    expect(redone.edits).toEqual(swapped.edits); expect(redone.beforeSettings).toEqual(swapped.beforeSettings);
+    const twice = swapPhotoBeforeAfter(redone, 30);
+    expect(twice.edits).toEqual(original.edits); expect(twice.beforeSettings).toEqual(original.beforeSettings);
+    await savePhoto(twice); second.photos.forEach(releasePhoto); await closeCatalog();
+    const third = await loadCatalog();
+    expect(third.photos[0].beforeSettings).toEqual(original.beforeSettings);
+    if (!custom) expect(third.photos[0]).not.toHaveProperty('beforeSettings');
+    expect(restorePhotoHistory(third.photos[0], 2).beforeSettings).toEqual(original.edits);
+    third.photos.forEach(releasePhoto); releasePhoto(original);
+  });
+
+  it('persists the independently replaced baseline without reactivating old Swap checkpoints', async () => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2 }, 'Initial', 10);
+    const swapped = swapPhotoBeforeAfter(original, 20);
+    const maintained = copyPhotoEditsToBefore(applyPhotoEdits(swapped, { exposure: 1 }, 'After swap', 30));
+    expect(maintained).not.toHaveProperty('beforeHistory');
+    await savePhoto(maintained); await closeCatalog();
+    const result = await loadCatalog(); const loaded = result.photos[0];
+    expect(loaded).not.toHaveProperty('beforeHistory'); expect(loaded.history[2].beforeCheckpoint).toBeDefined();
+    expect(restorePhotoHistory(loaded, 0).beforeSettings).toEqual(maintained.beforeSettings);
+    result.photos.forEach(releasePhoto); releasePhoto(original);
+  });
+
+  it('upgrades a real version 1 catalog without losing originals or revisions and rejects old-version clients', async () => {
+    const original = photo();
+    await new Promise<void>((resolve, reject) => {
+      const opening = indexedDB.open(CATALOG_DB_NAME, 1);
+      opening.onupgradeneeded = () => {
+        for (const store of ['photos', 'originals']) opening.result.createObjectStore(store, { keyPath: 'id' });
+        opening.result.createObjectStore('catalog', { keyPath: 'key' });
+      };
+      opening.onerror = () => reject(opening.error);
+      opening.onsuccess = () => {
+        const db = opening.result; const tx = db.transaction(['photos', 'originals', 'catalog'], 'readwrite');
+        const { blob, ...record } = original; tx.objectStore('photos').put(record); tx.objectStore('originals').put({ id: original.id, blob });
+        tx.objectStore('catalog').put({ key: 'initialized', value: true }); tx.objectStore('catalog').put({ key: 'revision', value: 7 });
+        tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+    const loaded = await loadCatalog();
+    expect(loaded.revision).toBe(7); expect(loaded.photos[0].history).toEqual(original.history);
+    expect(await loaded.photos[0].blob!.text()).toBe('original pixels'); expect(loaded.photos[0]).not.toHaveProperty('beforeHistory');
+    const swapped = swapPhotoBeforeAfter(applyPhotoEdits(loaded.photos[0], { exposure: 1 }, 'Exposure', 10), 20);
+    await saveCatalogChanges({ expectedRevision: 7, upserts: [swapped] }); loaded.photos.forEach(releasePhoto); await closeCatalog();
+    await expect(new Promise<void>((resolve, reject) => {
+      const opening = indexedDB.open(CATALOG_DB_NAME, 1); opening.onerror = () => reject(opening.error); opening.onsuccess = () => { opening.result.close(); resolve(); };
+    })).rejects.toMatchObject({ name: 'VersionError' });
+    const restored = await loadCatalog(); expect(restored.revision).toBe(8); expect(restored.photos[0].beforeHistory).toEqual(swapped.beforeHistory); restored.photos.forEach(releasePhoto);
+  });
+
+  it('rejects blocked upgrades and closes the abandoned request before allowing a clean retry', async () => {
+    const old = await new Promise<IDBDatabase>((resolve, reject) => {
+      const opening = indexedDB.open(CATALOG_DB_NAME, 1); opening.onsuccess = () => resolve(opening.result); opening.onerror = () => reject(opening.error);
+    });
+    await expect(loadCatalog()).rejects.toThrow('blocking the catalog upgrade'); old.close();
+    await expect(loadCatalog()).resolves.toMatchObject({ photos: [], revision: 0 });
+    await closeCatalog(); await deleteDatabase();
+  });
+
   it.each([false, true])('persists %s custom Before applications and their complete undo and redo across reconnects', async custom => {
     const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, straighten: 8, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
     if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };

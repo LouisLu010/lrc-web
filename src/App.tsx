@@ -249,6 +249,7 @@ export default function App() {
         comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode}
         onCopyAfterToBefore={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyAfterToBefore(activePhoto.id)) showBeforeComparison(); }}
         onCopyBeforeToAfter={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyBeforeToAfter(activePhoto.id)) showBeforeComparison(); }}
+        onSwapBeforeAfter={() => { if (activePhoto && catalog.canWrite && !busy && catalog.swapBeforeAfter(activePhoto.id)) showBeforeComparison(); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
         retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}
         onRetouchSource={setRetouchSource} onRetouchSampling={setRetouchSampling} onRetouchSelect={setRetouchId}
