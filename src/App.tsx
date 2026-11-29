@@ -248,6 +248,7 @@ export default function App() {
         comparisonLayout={comparisonLayout} onComparisonLayoutChange={setComparisonLayout} canWrite={catalog.canWrite && !busy}
         comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode}
         onCopyAfterToBefore={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyAfterToBefore(activePhoto.id)) showBeforeComparison(); }}
+        onCopyBeforeToAfter={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyBeforeToAfter(activePhoto.id)) showBeforeComparison(); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
         retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}
         onRetouchSource={setRetouchSource} onRetouchSampling={setRetouchSampling} onRetouchSelect={setRetouchId}

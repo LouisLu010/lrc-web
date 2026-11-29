@@ -4,7 +4,7 @@ import type { Album, EditSettings, Photo, PhotoRecord, Preset } from '../types';
 import { createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
-import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, updatePhotoSnapshot } from '../lib/photo-versions';
+import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, updatePhotoSnapshot } from '../lib/photo-versions';
 import { applySessionEdit, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
 import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
@@ -530,6 +530,15 @@ export function useCatalog() {
   const copyAfterToBefore = useCallback((photoId: string): boolean => changePhotoVersion(photoId, copyPhotoEditsToBefore), [changePhotoVersion]);
   const setHistoryAsBefore = useCallback((photoId: string, historyId: string): boolean => changePhotoVersion(photoId, photo => photo.history.some(entry => entry.id === historyId) ? copyPhotoHistoryToBefore(photo, historyId) : null), [changePhotoVersion]);
 
+  const copyBeforeToAfter = useCallback((photoId: string): boolean => {
+    if (!ensureWritable()) return false;
+    if (busyRef.current) { setError('正在导入照片或恢复目录，请等待完成后再修改照片版本。'); return false; }
+    if (!photosRef.current.some(photo => photo.id === photoId)) { setError('目标照片已不存在，请重新选择。'); return false; }
+    const result = commitEdits([photoId], (_edits, photo) => resolvePhotoBeforeEdits(photo), '应用修改前设置', { coalesceKey: false });
+    if (result === 'failed') setError('无法应用修改前设置，请检查当前照片的调整后重试。');
+    return result !== 'failed';
+  }, [ensureWritable, commitEdits]);
+
   const deleteSnapshot = useCallback((id: string) => {
     const selected = selectedRef.current;
     setPhotos(current => current.map(photo => photo.id === selected ? removePhotoSnapshot(photo, id) : photo));
@@ -610,7 +619,7 @@ export function useCatalog() {
     activePhoto,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, editPhotos, runAsyncEdits, undo, redo, canUndo, canRedo, restoreHistory, resetEdits,
-    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, setSnapshotAsBefore, resetBeforeSettings, copyAfterToBefore, setHistoryAsBefore, deleteSnapshot,
+    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, setSnapshotAsBefore, resetBeforeSettings, copyAfterToBefore, setHistoryAsBefore, copyBeforeToAfter, deleteSnapshot,
     backupCatalog, restoreCatalog,
     saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,
   };

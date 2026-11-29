@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPhotoRecord, releasePhoto } from './catalog';
+import { applyPhotoEdits, createPhotoRecord, hydratePhoto, releasePhoto, restorePhotoHistory } from './catalog';
 import { defaultEdits } from './defaults';
-import { resetPhotoBeforeSettings } from './photo-versions';
+import { resetPhotoBeforeSettings, resolvePhotoBeforeEdits } from './photo-versions';
+import { applySessionEdit, createEditSession } from './edit-session';
 import { createSeedCatalog } from './seed';
 import { CATALOG_DB_NAME, CatalogConflictError, closeCatalog, deletePhoto, loadCatalog, saveAlbums, saveCatalogChanges, savePhoto } from './storage';
 import type { PhotoRecord } from '../types';
@@ -46,6 +47,25 @@ beforeEach(async () => {
 afterEach(async () => { await closeCatalog(); vi.restoreAllMocks(); });
 
 describe('local catalog persistence', () => {
+  it.each([false, true])('persists %s custom Before applications and their complete undo and redo across reconnects', async custom => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, straighten: 8, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };
+    const applied = applySessionEdit([original], createEditSession(), [original.id], (_edits, target) => resolvePhotoBeforeEdits(target), '应用修改前设置', { coalesceKey: false }, 20).photos[0];
+    const baseline = structuredClone(original.beforeSettings);
+    await savePhoto(applied); releasePhoto(original); await closeCatalog();
+    const first = await loadCatalog(); const restored = first.photos[0];
+    expect(restored.edits).toEqual(applied.edits); expect(restored.history).toEqual(applied.history); expect(restored.beforeSettings).toEqual(baseline);
+    const undone = restorePhotoHistory(restored, restored.historyIndex - 1);
+    expect(undone.edits).toEqual(original.edits); expect(undone.beforeSettings).toBe(restored.beforeSettings);
+    await savePhoto(undone); first.photos.forEach(releasePhoto); await closeCatalog();
+    const second = await loadCatalog(); const redone = restorePhotoHistory(second.photos[0], second.photos[0].historyIndex + 1);
+    expect(redone.edits).toEqual(applied.edits); expect(redone.beforeSettings).toEqual(baseline);
+    expect(redone.history.at(-1)!.label).toBe('应用修改前设置');
+    if (!custom) expect(redone).not.toHaveProperty('beforeSettings');
+    else { redone.edits.crop!.x = 0.4; expect(redone.beforeSettings!.crop!.x).toBe(0.2); }
+    second.photos.forEach(releasePhoto);
+  });
+
   it('persists independent Before overrides across reconnects and removes a reset override', async () => {
     const original = photo(); original.beforeSettings = { ...defaultEdits(), exposure: 1, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } };
     original.beforeSettings.channelCurves.blue[0].y = 0.2;

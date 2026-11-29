@@ -71,6 +71,13 @@ export function copyPhotoHistoryToBefore(photo: Photo, id: string): Photo {
   return entry ? copyPhotoSettingsToBefore(photo, entry.settings) : photo;
 }
 
+/** 默认修改前保留当前几何，并清除调色、蒙版和修复；自定义基准保留全部参数。 */
+export function resolvePhotoBeforeEdits(photo: Photo): EditSettings {
+  if (photo.beforeSettings !== undefined) return normalizeEdits(photo.beforeSettings);
+  const { rotation, straighten, flipHorizontal, crop, perspective } = normalizeEdits(photo.edits);
+  return normalizeEdits({ rotation, straighten, flipHorizontal, crop, perspective });
+}
+
 export function resetPhotoBeforeSettings(photo: Photo): Photo {
   if (photo.beforeSettings === undefined) return photo;
   const updated = { ...photo };

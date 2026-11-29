@@ -1,8 +1,10 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPhotoRecord, makeThumbnail } from './catalog';
+import { applyPhotoEdits, createPhotoRecord, hydratePhoto, makeThumbnail, releasePhoto, restorePhotoHistory } from './catalog';
 import { createCatalogArchive, MAX_ARCHIVE_BYTES, prepareArchiveMerge, readCatalogArchive, validateArchiveEdits } from './catalog-archive';
 import { defaultEdits } from './defaults';
+import { resolvePhotoBeforeEdits } from './photo-versions';
+import { applySessionEdit, createEditSession } from './edit-session';
 import type { EditSettings, PhotoRecord } from '../types';
 
 vi.mock('./catalog', async importOriginal => ({ ...await importOriginal<typeof import('./catalog')>(), makeThumbnail: vi.fn() }));
@@ -22,6 +24,25 @@ async function changeArchive(blob: Blob, change: (manifest: any, zip: JSZip) => 
 beforeEach(() => { vi.mocked(makeThumbnail).mockReset(); vi.mocked(makeThumbnail).mockResolvedValue({ width: 320, height: 240, thumbnail: 'data:image/jpeg;base64,new' }); });
 
 describe('complete catalog archives', () => {
+  it.each([false, true])('round trips %s custom Before applications with undoable After history and an unchanged baseline', async custom => {
+    const original = applyPhotoEdits(hydratePhoto(photo()), { exposure: 2, rotation: 90, straighten: 8, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } }, 'Initial', 10);
+    if (custom) original.beforeSettings = { ...defaultEdits(), exposure: -1, rotation: 270, crop: { x: 0.2, y: 0.1, width: 0.5, height: 0.7 } };
+    const applied = applySessionEdit([original], createEditSession(), [original.id], (_edits, target) => resolvePhotoBeforeEdits(target), '应用修改前设置', { coalesceKey: false }, 20).photos[0];
+    const restored = await readCatalogArchive(await createCatalogArchive([applied], []));
+    const merged = prepareArchiveMerge(restored); const target = hydratePhoto(merged.photos[0]);
+    expect(target.id).not.toBe(original.id); expect(target.edits).toEqual(applied.edits); expect(target.history).toEqual(applied.history);
+    expect(target.beforeSettings).toEqual(original.beforeSettings);
+    const undone = restorePhotoHistory(target, target.historyIndex - 1);
+    expect(undone.edits).toEqual(original.edits); expect(undone.beforeSettings).toBe(target.beforeSettings);
+    const restoredUndo = await readCatalogArchive(await createCatalogArchive([undone], [])); const loaded = hydratePhoto(restoredUndo.photos[0]);
+    const redone = restorePhotoHistory(loaded, loaded.historyIndex + 1);
+    expect(redone.edits).toEqual(applied.edits); expect(redone.beforeSettings).toEqual(original.beforeSettings);
+    expect(redone.history.at(-1)!.label).toBe('应用修改前设置');
+    if (!custom) expect(redone).not.toHaveProperty('beforeSettings');
+    else { redone.edits.crop!.x = 0.4; expect(redone.beforeSettings!.crop!.x).toBe(0.2); expect(original.beforeSettings!.crop!.x).toBe(0.2); }
+    [original, target, loaded].forEach(releasePhoto);
+  });
+
   it('round trips complete Before overrides independently of snapshots and repeated merged restores', async () => {
     const original = photo(); original.beforeSettings = { ...defaultEdits(), exposure: 1.5, rotation: 90, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } };
     original.beforeSettings.channelCurves.red[0].y = 0.1;

@@ -1,13 +1,70 @@
 import { describe, expect, it } from 'vitest';
 import { applyPhotoEdits, createPhotoRecord, hydratePhoto, releasePhoto, restorePhotoHistory } from './catalog';
-import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
+import { addPhotoSnapshot, copyPhotoEditsToBefore, copyPhotoHistoryToBefore, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, resolvePhotoBeforeEdits, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
 import { defaultEdits } from './defaults';
+import { processPixels } from './image-engine';
 import { createLocalMask } from './local-masks';
 import type { EditSettings } from '../types';
 
 function photo() {
   return hydratePhoto(createPhotoRecord({ id: 'original', name: 'scene.jpg', blob: new Blob(['pixels'], { type: 'image/jpeg' }), source: '', thumbnail: '', width: 20, height: 10, bytes: 6, mime: 'image/jpeg' }));
 }
+
+describe('effective Before parameters', () => {
+  it('deeply copies every custom parameter without changing the baseline or current photo', () => {
+    const original = photo(); const settings = defaultEdits(); const mask = createLocalMask('brush');
+    mask.strokes = [{ id: 'stroke', mode: 'paint', radius: 0.02, feather: 20, opacity: 90, points: [{ x: 0.25, y: 0.75 }] }];
+    Object.assign(settings, { exposure: 1.5, rotation: 90, straighten: 3, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, masks: [mask] });
+    settings.retouches = [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }];
+    settings.channelCurves.blue[0].y = 0.2; settings.parametricCurve.shadows = 20;
+    settings.colorGrading.shadows.hue = 180; settings.perspective.vertical = 10; settings.detail.luminanceNoise = 20;
+    original.beforeSettings = settings; const previous = structuredClone(settings); const edits = original.edits;
+    const resolved = resolvePhotoBeforeEdits(original);
+    expect(resolved).toEqual(settings); expect(resolved).not.toBe(settings);
+    resolved.curve[0].y = 0.3; resolved.channelCurves.blue[0].y = 0.9; resolved.parametricCurve.shadows = -20;
+    resolved.masks[0].strokes![0].points[0].x = 0.5; resolved.retouches[0].source.x = 0.4;
+    resolved.crop!.x = 0.3; resolved.colorGrading.shadows.hue = 45; resolved.perspective.vertical = 5;
+    resolved.detail.luminanceNoise = 40; resolved.hsl.red.hue = 30;
+    expect(original.beforeSettings).toBe(settings); expect(settings).toEqual(previous); expect(original.edits).toBe(edits);
+    releasePhoto(original);
+  });
+
+  it('materializes the current geometry with neutral pixels and no repair or masks, independently of imported history', () => {
+    const original = photo(); const settings = defaultEdits();
+    Object.assign(settings, { exposure: 2, contrast: 20, temperature: 30, monochrome: true, rotation: 270, straighten: -9, flipHorizontal: true, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, masks: [createLocalMask('radial')] });
+    settings.perspective.vertical = 15; settings.perspective.horizontal = -20;
+    settings.channelCurves.red[0].y = 0.2; settings.parametricCurve.shadows = 30; settings.hsl.red.hue = 40;
+    settings.detail.luminanceNoise = 80; settings.colorGrading.global.saturation = 60;
+    settings.retouches = [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }];
+    original.edits = settings;
+    const resolved = resolvePhotoBeforeEdits(original);
+    expect(resolved).toEqual({ ...defaultEdits(), rotation: 270, straighten: -9, flipHorizontal: true, crop: settings.crop, perspective: settings.perspective });
+    expect(resolved.crop).not.toBe(settings.crop); expect(resolved.perspective).not.toBe(settings.perspective);
+    const pixels = new Uint8ClampedArray(256 * 4);
+    for (let index = 0; index < 256; index++) pixels.set([index, 255 - index, (index * 37) % 256, index], index * 4);
+    expect(processPixels(pixels, 256, 1, resolved)).toEqual(pixels);
+    expect(resolved.retouches).toEqual([]); expect(resolved.masks).toEqual([]);
+    expect(original.history[0].settings.rotation).toBe(0); expect(original.history[0].settings.crop).toBeNull();
+    expect(original).not.toHaveProperty('beforeSettings'); expect(original.edits).toBe(settings);
+    releasePhoto(original);
+  });
+
+  it('normalizes legacy parameters for both default and custom Before', () => {
+    const original = photo(); original.edits = { exposure: 3, rotation: 90 } as EditSettings;
+    expect(resolvePhotoBeforeEdits(original)).toEqual({ ...defaultEdits(), rotation: 90 });
+    original.beforeSettings = { exposure: -1 } as EditSettings;
+    expect(resolvePhotoBeforeEdits(original)).toEqual({ ...defaultEdits(), exposure: -1 });
+    releasePhoto(original);
+  });
+
+  it('keeps explicit neutral baselines separate from the current geometry', () => {
+    const original = photo(); original.edits.rotation = 90; original.edits.crop = { x: 0, y: 0, width: 0.5, height: 1 };
+    original.beforeSettings = defaultEdits(); const first = resolvePhotoBeforeEdits(original); const second = resolvePhotoBeforeEdits(original);
+    expect(first).toEqual(defaultEdits()); expect(second).toEqual(first); expect(first).not.toBe(second);
+    first.curve[0].y = 0.2; expect(second.curve[0].y).toBe(0); expect(original.beforeSettings.curve[0].y).toBe(0);
+    releasePhoto(original);
+  });
+});
 
 describe('independent photo versions', () => {
   it('shares immutable original bytes while isolating settings, metadata, URLs, and history', () => {
