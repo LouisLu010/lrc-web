@@ -3,7 +3,8 @@ import type { EditSettings, Photo } from '../types';
 import { developComparisonGeometry, type ComparisonLayout, type ComparisonMode } from '../lib/develop-comparison';
 import { normalizeViewport, type PhotoViewport } from '../lib/library-views';
 import { usePhotoPan } from '../hooks/usePhotoPan';
-import { PhotoCanvas, type PhotoRenderHandler, type PhotoRenderSource } from './PhotoCanvas';
+import { PhotoCanvas, type PhotoRenderHandler, type PhotoRenderSource, type PhotoClippingHandler } from './PhotoCanvas';
+import type { ClippingOptions } from '../lib/clipping';
 
 interface Props {
   photo: Photo;
@@ -12,6 +13,8 @@ interface Props {
   viewport: PhotoViewport;
   onViewportChange: (viewport: PhotoViewport) => void;
   onAfterRender: PhotoRenderHandler;
+  clipping?: ClippingOptions;
+  onClippingChange?: PhotoClippingHandler;
 }
 
 interface RenderIdentity { photoId: string; url: string; edits: EditSettings; baseEdits: EditSettings; before: boolean }
@@ -27,7 +30,7 @@ function matchesAspect(source: RenderIdentity, expected: RenderIdentity) {
   return source.photoId === expected.photoId && source.url === expected.url && source.edits === expected.edits && source.before === expected.before;
 }
 
-export function DevelopComparisonView({ photo, layout, mode, viewport, onViewportChange, onAfterRender }: Props) {
+export function DevelopComparisonView({ photo, layout, mode, viewport, onViewportChange, onAfterRender, clipping, onClippingChange }: Props) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [frame, setFrame] = useState({ width: 400, height: 300 });
   const beforeSettings = photo.beforeSettings ?? photo.edits;
@@ -92,7 +95,7 @@ export function DevelopComparisonView({ photo, layout, mode, viewport, onViewpor
       <span className="comparison-label">修改后</span>
       <div className="comparison-pane">
         <div className="comparison-photo-positioner" style={{ ...geometry.after, transform }}>
-          <PhotoCanvas key={`${photo.id}:after`} photo={photo} maxDimension={1000} onRender={onCurrentRender} />
+          <PhotoCanvas key={`${photo.id}:after`} photo={photo} maxDimension={1000} onRender={onCurrentRender} clipping={clipping} onClippingChange={onClippingChange} />
         </div>
       </div>
     </div>

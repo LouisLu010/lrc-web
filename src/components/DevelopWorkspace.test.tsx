@@ -91,6 +91,21 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Develop Before comparison', () => {
+  it('opts clipping into only visible After canvases, including Compare and Active Reference', async () => {
+    const clipping = { shadows: true, highlights: false }; const onClippingChange = vi.fn();
+    await render({ clipping, onClippingChange });
+    expect(canvases().map(canvas => canvasProps(canvas).clipping)).toEqual([undefined, clipping]);
+    expect(canvases().map(canvas => canvasProps(canvas).onClippingChange)).toEqual([undefined, onClippingChange]);
+    await render({ view: 'before' }); expect(canvases().every(canvas => canvasProps(canvas).clipping === undefined)).toBe(true);
+    await render({ view: 'reference', reference: referenceControls() });
+    expect(canvases().map(canvas => canvasProps(canvas).clipping)).toEqual([undefined, clipping]);
+    await render({ reference: referenceControls({ activeBefore: true }) }); expect(canvases().every(canvas => canvasProps(canvas).clipping === undefined)).toBe(true);
+    for (const tool of ['mask', 'retouch', 'crop'] as const) {
+      await render({ tool, reference: referenceControls() }); expect(canvases().every(canvas => canvasProps(canvas).clipping === undefined && canvasProps(canvas).onClippingChange === undefined)).toBe(true);
+    }
+    await render({ tool: 'adjust', view: 'after' }); expect(canvasProps(canvases()[0]).clipping).toBe(clipping);
+  });
+
   it('preserves the legacy default render flag and current geometry rather than using initial history', async () => {
     await render(); const [before, after] = canvases().map(canvasProps);
     expect(before.photo).toBe(props.photo); expect(before.before).toBe(true); expect(before.edits).toBeUndefined(); expect(before.onRender).toEqual(expect.any(Function));

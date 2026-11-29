@@ -59,6 +59,35 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Develop Reference app integration', () => {
+  it('toggles preview-only clipping with J and isolates modifiers, fields, dialogs and unavailable views', async () => {
+    await render(); expect(develop.clipping).toEqual({ shadows: false, highlights: false });
+    for (const options of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }]) await key('j', options);
+    const input = document.createElement('input'); container.append(input); await key('j', {}, input);
+    const dialog = document.createElement('dialog'); dialog.open = true; container.append(dialog); await key('j'); dialog.remove();
+    expect(develop.clipping).toEqual({ shadows: false, highlights: false });
+    const callback = develop.onClippingChange; await key('j'); expect(develop.clipping).toEqual({ shadows: true, highlights: true }); expect(develop.onClippingChange).toBe(callback);
+    await key('j'); expect(develop.clipping).toEqual({ shadows: false, highlights: false });
+    await key('y'); await key('j'); expect(develop.clipping).toEqual({ shadows: true, highlights: true });
+    await key('\\'); expect(develop.clipping).toBeUndefined(); expect(inspector.clipping?.enabled).toBe(false); expect((await key('j')).defaultPrevented).toBe(false);
+    await key('d'); expect(develop.clipping).toEqual({ shadows: true, highlights: true });
+    await key('q'); expect(develop.clipping).toBeUndefined(); expect((await key('j')).defaultPrevented).toBe(false);
+    await key('g'); expect(inspector.clipping).toBeUndefined(); expect((await key('j')).defaultPrevented).toBe(false);
+    await key('d'); expect(develop.clipping).toEqual({ shadows: true, highlights: true }); expect(catalog.editPhotos).not.toHaveBeenCalled();
+  });
+
+  it('enables clipping only for visible Active After in Reference and invalidates old source summaries', async () => {
+    await render(); await act(async () => filmstrip.onSetReference!('b'));
+    const photo = catalog.activePhoto!;
+    const source = { photoId: photo.id, url: photo.url, baseEdits: photo.edits, edits: photo.edits, requestedEdits: photo.edits, before: false };
+    const previous = develop.onClippingChange!;
+    await act(async () => previous({ shadows: 1, highlights: 6 }, source)); expect(inspector.clipping?.summary).toEqual({ shadows: 1, highlights: 6 });
+    await key('j'); await key('\\'); expect(develop.clipping).toBeUndefined(); expect(inspector.clipping?.summary).toBeNull();
+    await act(async () => previous({ shadows: 7, highlights: 7 }, source)); expect(inspector.clipping?.summary).toBeNull();
+    await key('\\'); expect(develop.clipping).toEqual({ shadows: true, highlights: true });
+    await act(async () => develop.onClippingChange!({ shadows: 2, highlights: 4 }, source)); expect(inspector.clipping?.summary).toEqual({ shadows: 2, highlights: 4 });
+    await act(async () => inspector.onTool('mask')); expect(develop.clipping).toBeUndefined(); expect(inspector.clipping?.enabled).toBe(false);
+  });
+
   it('opens Reference with Shift+R from Library and keeps R on the explicit crop confirmation path', async () => {
     await render(); await key('g'); await key('R', { shiftKey: true });
     expect(develop.view).toBe('reference'); expect(develop.tool).toBe('adjust'); expect(develop.photo?.id).toBe('a');

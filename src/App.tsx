@@ -4,6 +4,7 @@ import type { Album, EditSettings, Module, PhotoRecord, Preset } from './types';
 import { useCatalog } from './hooks/useCatalog';
 import { usePhotoHistogram } from './hooks/usePhotoHistogram';
 import { useDevelopReference } from './hooks/useDevelopReference';
+import { useClippingWarnings } from './hooks/useClippingWarnings';
 import type { ReferenceColorReadout } from './hooks/useReferenceColor';
 import { defaultEdits, PRESETS } from './lib/defaults';
 import { editIntentKey, resolveEditPatch, type EditIntent } from './lib/edit-intent';
@@ -69,6 +70,8 @@ export default function App() {
   const autoRequest = useRef(0);
   const editGesture = useRef(0);
   const showingBefore = developView === 'before' && tool === 'adjust' || developView === 'reference' && referenceBefore;
+  const clippingEnabled = module === 'develop' && tool === 'adjust' && !showingBefore && !!activePhoto;
+  const clipping = useClippingWarnings(activePhoto, clippingEnabled, `${module}:${developView}:${tool}:${referenceBefore}`);
   const { histogram, onRender: handleRender } = usePhotoHistogram(activePhoto, module !== 'develop' ? 300 : showingBefore ? 1400 : null, module === 'develop' ? `${developView}:${tool}:${developView === 'reference' && referenceBefore}` : module);
 
   const filteredPhotos = useMemo(() => filterPhotos(photos, filter, catalog.albums), [photos, filter, catalog.albums]);
@@ -215,6 +218,7 @@ export default function App() {
       else if (!command && key === 'd') { setModule('develop'); changeDevelopView('after'); }
       else if (!command && key === 'r') { event.preventDefault(); if (!event.repeat) requestTool('crop'); }
       else if (!command && key === 'q') { requestTool('retouch'); }
+      else if (!command && !event.shiftKey && key === 'j' && clippingEnabled) { event.preventDefault(); if (!event.repeat) clipping.toggleAll(); }
       else if (!command && (key === 'y' || key === '\\')) {
         event.preventDefault();
         if (!event.repeat && activePhoto) {
@@ -286,6 +290,7 @@ export default function App() {
       /> : module === 'develop' ? <DevelopWorkspace
         photo={activePhoto} view={developView} onViewChange={changeDevelopView}
         onColorReadout={setReferenceReadout}
+        clipping={clippingEnabled ? clipping.controls.visible : undefined} onClippingChange={clippingEnabled ? clipping.onClippingChange : undefined}
         reference={{ photo: reference.referencePhoto, layout: reference.layout, locked: reference.locked, activeBefore: referenceBefore,
           onLayoutChange: reference.setLayout, onLockedChange: reference.setLocked, onActiveBeforeChange: setReferenceBefore,
           onChoose: () => setDialog('reference'), onClear: () => { reference.setReference(null); }, onAssign: assignReference, onActivate: activateReferenceDrop }}
@@ -306,6 +311,7 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
+        clipping={module === 'develop' ? clipping.controls : undefined}
         colorReadout={module === 'develop' && developView === 'reference' && activePhoto ? { value: referenceReadout, activeBefore: referenceBefore, enabled: tool === 'adjust' } : undefined}
         onTool={requestTool}
         retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}

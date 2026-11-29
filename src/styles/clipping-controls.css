@@ -1,0 +1,9 @@
+.histogram-chart { position: relative; }
+.clipping-indicator { position: absolute; top: 2px; z-index: 1; display: grid; place-items: center; width: 28px; height: 25px; padding: 5px; color: #aaa; border: 1px solid transparent; border-radius: 3px; background: #222e; }
+.clipping-indicator svg { width: 16px; height: 14px; }
+.clipping-shadows { left: 1px; }
+.clipping-highlights { right: 1px; }
+.clipping-indicator[aria-pressed="true"] { border-color: #b7b7b7; }
+.clipping-indicator[data-visible="true"] { color: #fff; background: #444; }
+.clipping-indicator:focus-visible { outline: 2px solid #a8c8ed; outline-offset: 2px; }
+.clipping-indicator:disabled { opacity: .4; cursor: default; }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowLeftRight, ArrowLeftToLine, ArrowRightToLine, Columns2, Crop as CropIcon, Flag, Grid2X2, Image as ImageIcon, Minus, Plus, RotateCcw, RotateCw, Maximize2, Rows2 } from 'lucide-react';
 import type { Crop, EditSettings, Photo, PhotoRecord } from '../types';
 import type { EditTool } from './Inspector';
-import { PhotoCanvas, type PhotoRenderHandler } from './PhotoCanvas';
+import { PhotoCanvas, type PhotoRenderHandler, type PhotoClippingHandler } from './PhotoCanvas';
+import type { ClippingOptions } from '../lib/clipping';
 import { BeforePhotoView } from './BeforePhotoView';
 import { DevelopComparisonView } from './DevelopComparisonView';
 import { DevelopReferenceView, type DevelopReferenceControls } from './DevelopReferenceView';
@@ -44,6 +45,8 @@ interface Props {
   onMetadata: (patch: Partial<PhotoRecord>) => void;
   onRender: PhotoRenderHandler;
   onColorReadout?: (readout: ReferenceColorReadout | null) => void;
+  clipping?: ClippingOptions;
+  onClippingChange?: PhotoClippingHandler;
   onGrid: () => void;
   onImport: () => void;
   onUndo: () => void;
@@ -60,7 +63,7 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function DevelopWorkspace({ photo, view, onViewChange, reference, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, onSwapBeforeAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onColorReadout, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
+export function DevelopWorkspace({ photo, view, onViewChange, reference, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, onCopyBeforeToAfter, onSwapBeforeAfter, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onColorReadout, clipping, onClippingChange, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
   const [viewport, setViewport] = useState(FIT_VIEWPORT);
   const [comparisonViewport, setComparisonViewport] = useState(FIT_VIEWPORT);
   const zoom = viewport.zoom;
@@ -80,6 +83,7 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
   const activeView = referenceMode ? 'reference' : tool === 'adjust' && view !== 'reference' ? view : 'after';
   const compare = activeView === 'compare';
   const beforeOnly = activeView === 'before';
+  const clippingEnabled = tool === 'adjust' && !referenceBefore && !beforeOnly;
   const displayZoom = compare ? comparisonViewport.zoom : zoom;
   const activeMask = photo?.edits.masks.find(mask => mask.id === maskId);
   const originalMaskMode = maskMode && activeMask?.coordinateSpace === 'original';
@@ -169,7 +173,7 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
     if (compare) setComparisonViewport(update); else setViewport(update);
   };
   const activeImage = photo ? <div className={`image-positioner ${canPan && zoom > 1 ? 'can-pan' : ''} ${pan.dragging ? 'is-panning' : ''}`} data-zoom={zoom} data-pan-x={viewport.x} data-pan-y={viewport.y} style={{ width: renderedWidth * zoom, aspectRatio: activeAspect, transform: canPan ? `translate(${viewport.x * limits.x}px, ${viewport.y * limits.y}px)` : undefined }} ref={imageRef} onPointerDown={event => { if (!event.isPrimary) return; if (cropMode) onPointerDown(event); else pan.onPointerDown(event); }} onPointerMove={event => { if (cropMode) moveCrop(event); else pan.onPointerMove(event); }} onPointerUp={event => { dragStart.current = null; pan.onPointerUp(event); }} onPointerCancel={event => { dragStart.current = null; pan.onPointerCancel(event); }} onLostPointerCapture={event => { dragStart.current = null; pan.onLostPointerCapture(event); }}>
-    <PhotoCanvas key={`canvas:${photo.id}:${referenceBefore ? photo.beforeSettings ? 'custom-before' : 'default-before' : 'after'}`} photo={photo} edits={previewEdits} before={referenceBefore ? !photo.beforeSettings : undefined} maskReferenceEdits={maskReferenceEdits} onRender={referenceMode ? onReferenceActiveRender : onRender} />
+    <PhotoCanvas key={`canvas:${photo.id}:${referenceBefore ? photo.beforeSettings ? 'custom-before' : 'default-before' : 'after'}`} photo={photo} edits={previewEdits} before={referenceBefore ? !photo.beforeSettings : undefined} maskReferenceEdits={maskReferenceEdits} onRender={referenceMode ? onReferenceActiveRender : onRender} clipping={clippingEnabled ? clipping : undefined} onClippingChange={clippingEnabled ? onClippingChange : undefined} />
     {retouchMode && !referenceBefore && <RetouchOverlay key={`retouch:${photo.id}`} imageWidth={photo.width} imageHeight={photo.height}
       settings={retouchBrush} source={retouchSource} sampling={retouchSampling}
       strokes={photo.edits.retouches} selectedId={retouchId} onSource={onRetouchSource}
@@ -185,7 +189,7 @@ export function DevelopWorkspace({ photo, view, onViewChange, reference, compari
     <div className={`photo-stage ${canPan ? 'photo-stage-pan' : ''} ${compare ? 'compare-stage' : ''} ${beforeOnly ? 'before-stage' : ''} ${referenceMode ? 'reference-stage' : ''} ${cropMode ? 'crop-mode' : ''}`} ref={stageRef}>
       {photo ? <>
         {!referenceMode && <div className="image-info"><span>{photoDisplayName(photo)}</span><small>{photo.width} × {photo.height} · {photo.mime.split('/')[1]?.toUpperCase() ?? 'IMAGE'}</small></div>}
-        {referenceMode ? <DevelopReferenceView reference={reference} activePhoto={photo} activeFrameRef={setActiveFrame} activeViewport={viewport} onActiveViewportChange={setViewport} activeZoomEnabled={canPan} activePanning={pan.dragging} onReferenceRender={onReferenceColorRender} onColorPointerMove={onColorPointerMove} onClearColorReadout={clearColorReadout}>{activeImage}</DevelopReferenceView> : compare ? <DevelopComparisonView key={photo.id} photo={photo} layout={comparisonLayout} mode={comparisonMode} viewport={comparisonViewport} onViewportChange={setComparisonViewport} onAfterRender={onRender} /> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : activeImage}
+        {referenceMode ? <DevelopReferenceView reference={reference} activePhoto={photo} activeFrameRef={setActiveFrame} activeViewport={viewport} onActiveViewportChange={setViewport} activeZoomEnabled={canPan} activePanning={pan.dragging} onReferenceRender={onReferenceColorRender} onColorPointerMove={onColorPointerMove} onClearColorReadout={clearColorReadout}>{activeImage}</DevelopReferenceView> : compare ? <DevelopComparisonView key={photo.id} photo={photo} layout={comparisonLayout} mode={comparisonMode} viewport={comparisonViewport} onViewportChange={setComparisonViewport} onAfterRender={onRender} clipping={clippingEnabled ? clipping : undefined} onClippingChange={clippingEnabled ? onClippingChange : undefined} /> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : activeImage}
         {!referenceMode && <div className="stage-caption">{cropMode ? '拖动照片框选裁剪区域' : retouchMode ? '原图坐标修复 · 完成后恢复裁剪、变换与局部蒙版' : maskMode ? originalMaskMode ? '原图坐标蒙版 · 完成后恢复裁剪与变换' : '局部蒙版' : ''}</div>}
       </> : <div className="empty-workspace"><ImageIcon size={44} strokeWidth={1} /><h2>你的下一张好照片，从这里开始。</h2><p>导入照片，开始整理与调整。</p><button className="button primary" onClick={onImport}>导入照片</button><small>支持 JPEG、PNG、WebP</small></div>}
     </div>
