@@ -30,13 +30,17 @@
   </spec-entry>
   <spec-entry category="arch" keywords="develop,before,after,comparison" date="2026-11-29" source="src/components/DevelopWorkspace.tsx:1;src/components/BeforePhotoView.tsx:1;src/hooks/usePhotoHistogram.ts:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/develop-module-tools.html">
     <requirement>独立修改前视图、左右/上下完整及分割比较、同步缩放和平移、历史步骤用于修改前基准、两侧设置双向复制及交换。</requirement>
-    <status>partial：反斜杠切换独立修改前，Y 切换前后比较；新增明确的左右/上下完整布局，以及当前设置复制为修改前基准。基准使用独立完整参数；查看与改基准不写编辑历史。独立修改前视图仍以当前修改后设置计算直方图，校验照片和实际渲染来源，拒绝过期结果。仍缺分割比较、比较中同步缩放/平移、Before→After、原子交换及完整撤销；几何例外与 Adobe 结果等同性尚未完成专项验证。</status>
-    <evidence>src/lib/photo-versions.test.ts；src/hooks/useCatalog.test.ts；src/hooks/usePhotoHistogram.test.tsx；src/components/PhotoCanvas.test.tsx；src/components/BeforePhotoView.test.tsx；src/components/DevelopWorkspace.test.tsx；src/components/Sidebar.test.tsx；src/App.before.test.tsx；e2e/develop-before-workflow.spec.ts。</evidence>
+    <status>partial：反斜杠切换独立修改前，Y 切换前后比较；左右/上下完整及分屏布局，共用相对于适合窗口的 1–4 倍缩放和平移；当前设置复制为修改前基准。分屏两层按完整视口布局并在固定中线裁切；不同宽高比采用共同平移边界和相同位移，保留各自比例和留白，尚不做不同裁剪的原始像素坐标重对齐。视口操作不重新处理像素、不改直方图和编辑历史。基准使用独立完整参数；查看与改基准不写编辑历史。独立修改前视图仍以当前修改后设置计算直方图，校验照片和实际渲染来源，拒绝过期结果。仍缺 Before→After、原子交换及完整撤销、原图像素 1:1；默认导入基准、几何例外与 Adobe 结果等同性尚未完成专项验证。</status>
+    <evidence>src/lib/photo-versions.test.ts；src/lib/develop-comparison.test.ts；src/hooks/useCatalog.test.ts；src/hooks/usePhotoHistogram.test.tsx；src/components/PhotoCanvas.test.tsx；src/components/BeforePhotoView.test.tsx；src/components/DevelopComparisonView.test.tsx；src/components/DevelopWorkspace.test.tsx；src/components/Sidebar.test.tsx；src/App.before.test.tsx；e2e/develop-before-workflow.spec.ts；e2e/develop-comparison.spec.ts。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="library,quick-develop,relative,batch" date="2026-11-29" source="src/lib/quick-develop.ts:1;src/components/QuickDevelopPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/using-quick-develop-panel.html;https://jkost.com/blog/2024/07/using-the-quick-develop-panel-in-lightroom-classic.html">
     <requirement>图库快速修改的多图相对调整、大小步长、半步操作、预设、白平衡、处理方式、自动、重置及不同视图选择范围。</requirement>
     <status>partial：网格可见多选的 11 项相对调整、单参数重置、批量预设/粘贴/复位及逐图自动，点击独立整批撤销。单张、比较和筛选视图当前仅活动照片；仍缺图库 Auto Sync、快速裁剪比例、完整白平衡预设及 Alt 切换锐化。曝光为 1/3 和 1 EV，其他参数 5/20，Shift 减半；清晰度 5/20 为当前约定，尚无 Adobe 等同性证据。RAW 与普通图片均采用现有 sRGB 相对色温/色调参数。</status>
     <evidence>src/lib/quick-develop.test.ts；src/components/QuickDevelopPanel.test.tsx；src/components/LibraryWorkspace.test.tsx；e2e/quick-develop.spec.ts，各图原值保留、限幅、精度、原目标历史、视图范围、刷新与触屏。</evidence>
+  </spec-entry>
+  <spec-entry category="arch" keywords="develop,reference,active,matching" date="2026-11-29" source="https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/develop-module-tools.html">
+    <requirement>修改模块参考视图：静态参考照片与可编辑活动照片、胶片带指定参考、左右/上下布局、跨模块参考锁定，以及参考/活动照片的 RGB/LAB 取样。</requirement>
+    <status>missing：现有图库照片比较与同张照片的修改前后比较均不构成修改模块参考视图。</status>
   </spec-entry>
   <spec-entry category="arch" keywords="develop,tone,color" date="2026-11-29" source="src/lib/image-engine.ts:1;src/lib/color-grading.ts:1;src/lib/parametric-curve.ts:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/image-tone-color.html">
     <requirement>基本色调、白平衡、曲线、分色、黑白混色、分级、配置文件与校准。</requirement>

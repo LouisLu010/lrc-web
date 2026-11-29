@@ -13,7 +13,7 @@ import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } f
 import { selectEditSettings, type EditGroupId } from './lib/edit-transfer';
 import { Sidebar } from './components/Sidebar';
 import { Inspector, type EditTool } from './components/Inspector';
-import { DevelopWorkspace, type ComparisonLayout, type DevelopView } from './components/DevelopWorkspace';
+import { DevelopWorkspace, type ComparisonLayout, type ComparisonMode, type DevelopView } from './components/DevelopWorkspace';
 import { LibraryWorkspace } from './components/LibraryWorkspace';
 import { Filmstrip } from './components/Filmstrip';
 import { PublicationWorkspace } from './components/PublicationWorkspace';
@@ -46,6 +46,7 @@ export default function App() {
   const [retouchId, setRetouchId] = useState<string | null>(null);
   const [developView, setDevelopView] = useState<DevelopView>('after');
   const [comparisonLayout, setComparisonLayout] = useState<ComparisonLayout>(() => window.matchMedia('(max-width: 760px)').matches ? 'top-bottom' : 'left-right');
+  const [comparisonMode, setComparisonMode] = useState<ComparisonMode>('full');
   const [clipboard, setClipboard] = useState<Partial<EditSettings> | null>(null);
   const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | 'smart' | 'deleteSmart' | null>(null);
   const [editingSmartAlbum, setEditingSmartAlbum] = useState<Album | null>(null);
@@ -245,6 +246,7 @@ export default function App() {
       /> : module === 'develop' ? <DevelopWorkspace
         photo={activePhoto} view={developView} onViewChange={view => { setTool('adjust'); setDevelopView(view); }}
         comparisonLayout={comparisonLayout} onComparisonLayoutChange={setComparisonLayout} canWrite={catalog.canWrite && !busy}
+        comparisonMode={comparisonMode} onComparisonModeChange={setComparisonMode}
         onCopyAfterToBefore={() => { if (activePhoto && catalog.canWrite && !busy && catalog.copyAfterToBefore(activePhoto.id)) showBeforeComparison(); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
         retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}

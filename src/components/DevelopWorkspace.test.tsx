@@ -33,16 +33,16 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', class { constructor(private callback: ResizeObserverCallback) {} observe(target: Element) { this.callback([{ target, contentRect: { width: 800, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver); } disconnect() {} });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container); instanceCount = 0; rendered.clear();
-  props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
+  props = { photo: makePhoto(), view: 'compare', onViewChange: vi.fn(), comparisonLayout: 'left-right', onComparisonLayoutChange: vi.fn(), comparisonMode: 'full', onComparisonModeChange: vi.fn(), canWrite: true, onCopyAfterToBefore: vi.fn(), tool: 'adjust', cropRatio: 0, cropResetVersion: 0, maskId: null, onEdit: vi.fn(), onMetadata: vi.fn(), onRender: vi.fn(), onGrid: vi.fn(), onImport: vi.fn(), onUndo: vi.fn(), onRedo: vi.fn(), onToolDone: vi.fn(), retouchBrush: DEFAULT_RETOUCH_BRUSH, retouchSource: null, retouchSampling: false, retouchId: null, onRetouchSource: vi.fn(), onRetouchSampling: vi.fn(), onRetouchSelect: vi.fn() };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Develop Before comparison', () => {
   it('preserves the legacy default render flag and current geometry rather than using initial history', async () => {
     await render(); const [before, after] = canvases().map(canvasProps);
-    expect(before.photo).toBe(props.photo); expect(before.before).toBe(true); expect(before.edits).toBeUndefined(); expect(before.onRender).toBeUndefined();
+    expect(before.photo).toBe(props.photo); expect(before.before).toBe(true); expect(before.edits).toBeUndefined(); expect(before.onRender).toEqual(expect.any(Function));
     expect(before.photo.edits.crop).not.toBeNull(); expect(before.photo.history[0].settings.crop).toBeNull();
-    expect(after.photo).toBe(props.photo); expect(after.before).toBeUndefined(); expect(after.onRender).toBe(props.onRender);
+    expect(after.photo).toBe(props.photo); expect(after.before).toBeUndefined(); expect(after.onRender).toEqual(expect.any(Function));
     expect(container.querySelector('[aria-label="修改前比较：默认"]')).not.toBeNull();
   });
 
@@ -51,8 +51,8 @@ describe('Develop Before comparison', () => {
     beforeSettings.channelCurves.red = [{ x: 0, y: 0.1 }, { x: 1, y: 0.9 }];
     beforeSettings.retouches = [{ id: 'repair', mode: 'clone', points: [{ x: 0.4, y: 0.5 }], source: { x: 0.2, y: 0.5 }, radius: 0.03, feather: 50, opacity: 100 }];
     await render({ photo: { ...props.photo!, beforeSettings } }); const [before, after] = canvases().map(canvasProps);
-    expect(before.edits).toBe(beforeSettings); expect(before.before).toBeUndefined(); expect(before.onRender).toBeUndefined(); expect(before.maxDimension).toBe(1000);
-    expect(after.edits).toBeUndefined(); expect(after.photo.edits).toBe(props.photo!.edits); expect(after.onRender).toBe(props.onRender);
+    expect(before.edits).toBe(beforeSettings); expect(before.before).toBeUndefined(); expect(before.onRender).toEqual(expect.any(Function)); expect(before.maxDimension).toBe(1000);
+    expect(after.edits).toBeUndefined(); expect(after.photo.edits).toBe(props.photo!.edits); expect(after.onRender).toEqual(expect.any(Function));
     expect(container.querySelector('[aria-label="修改前比较：自定义设置"]')).not.toBeNull(); expect(props.onEdit).not.toHaveBeenCalled();
   });
 
@@ -108,7 +108,7 @@ describe('Develop Before comparison', () => {
     await render({ comparisonLayout: 'top-bottom' });
     expect(container.querySelector('.comparison-top-bottom')).not.toBeNull(); expect(canvases()).toEqual(previous);
     await render({ comparisonLayout: 'left-right' }); expect(container.querySelector('.comparison-left-right')).not.toBeNull();
-    expect(canvases()).toEqual(previous); expect(button('左右完整对比').getAttribute('aria-pressed')).toBe('true');
+    expect(canvases()).toEqual(previous); expect(button('左右对比').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('exposes three view controls and layout actions while keeping copy separate', async () => {
@@ -116,7 +116,7 @@ describe('Develop Before comparison', () => {
     await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('before');
     await render({ view: 'before' }); await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('after');
     await act(async () => button('修改前后对比').click()); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
-    await act(async () => button('上下完整对比').click()); expect(props.onComparisonLayoutChange).toHaveBeenLastCalledWith('top-bottom'); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
+    await act(async () => button('上下对比').click()); expect(props.onComparisonLayoutChange).toHaveBeenLastCalledWith('top-bottom'); expect(props.onViewChange).toHaveBeenLastCalledWith('compare');
     await act(async () => button('将当前设置用作修改前').click()); expect(props.onCopyAfterToBefore).toHaveBeenCalledOnce();
     expect(props.onEdit).not.toHaveBeenCalled();
   });
@@ -127,5 +127,25 @@ describe('Develop Before comparison', () => {
     await act(async () => button('仅修改前').click()); expect(props.onViewChange).toHaveBeenCalledWith('before');
     await render({ photo: null }); expect(button('仅修改前').disabled).toBe(true); expect(button('修改前后对比').disabled).toBe(true);
     expect(container.querySelector('.before-comparison-toolbar')).toBeNull();
+  });
+
+  it('zooms both comparison images from Fit to 4× without changing canvas identity or callbacks', async () => {
+    await render(); const originals = canvases(); const callbacks = originals.map(canvas => canvasProps(canvas).onRender);
+    expect(button('放大照片').disabled).toBe(false); expect(button('缩小照片').disabled).toBe(true);
+    for (let index = 0; index < 6; index++) await act(async () => button('放大照片').click());
+    expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('4'); expect(button('放大照片').disabled).toBe(true);
+    expect(button('适合窗口').textContent).toBe('4×'); expect(button('适合窗口').title).toContain('不代表原始像素');
+    expect(canvases()).toEqual(originals); expect(canvases().map(canvas => canvasProps(canvas).onRender)).toEqual(callbacks); expect(props.onRender).not.toHaveBeenCalled();
+    await act(async () => button('适合窗口').click()); expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('1');
+    expect(container.querySelector('.comparison')!.getAttribute('data-pan-x')).toBe('0');
+  });
+
+  it('keeps comparison viewport through direction and split changes, but resets on photo or editing tool changes', async () => {
+    await render(); await act(async () => button('放大照片').click()); await act(async () => button('放大照片').click());
+    await render({ comparisonMode: 'split', comparisonLayout: 'top-bottom' }); expect(container.querySelector('.comparison-mode-split')!.getAttribute('data-zoom')).toBe('2');
+    await act(async () => button('分屏对比').click()); expect(props.onComparisonModeChange).toHaveBeenCalledWith('full'); expect(props.onViewChange).toHaveBeenCalledWith('compare');
+    await render({ photo: makePhoto('b') }); expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('1');
+    await act(async () => button('放大照片').click()); await render({ tool: 'crop' }); expect(container.querySelector('.comparison')).toBeNull();
+    await render({ tool: 'adjust' }); expect(container.querySelector('.comparison')!.getAttribute('data-zoom')).toBe('1');
   });
 });

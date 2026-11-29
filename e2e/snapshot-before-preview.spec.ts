@@ -13,7 +13,7 @@ const row = (page: Page, name: string) => page.getByRole('group', { name: `预�
 const main = (page: Page) => page.locator('.image-positioner > .photo-canvas');
 const navigator = (page: Page) => page.locator('.navigator-preview');
 const before = (page: Page, custom = true) => page.getByLabel(`修改前比较：${custom ? '自定义设置' : '默认'}`, { exact: true }).locator('canvas');
-const after = (page: Page) => page.locator('.comparison > div').last().locator('canvas');
+const after = (page: Page) => page.locator('.comparison-after canvas');
 const setBeforeButton = (page: Page, name: string) => page.getByRole('button', { name: `将快照 ${name} 用作修改前比较`, exact: true });
 const editState = (photo: PhotoRecord) => ({ edits: photo.edits, history: photo.history, historyIndex: photo.historyIndex });
 const editsOf = (photos: StoredPhotos) => Object.fromEntries(Object.entries(photos).map(([name, photo]) => [name, photo.edits]));

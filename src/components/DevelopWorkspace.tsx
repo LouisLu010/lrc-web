@@ -4,6 +4,7 @@ import type { Crop, EditSettings, Photo, PhotoRecord } from '../types';
 import type { EditTool } from './Inspector';
 import { PhotoCanvas, type PhotoRenderHandler } from './PhotoCanvas';
 import { BeforePhotoView } from './BeforePhotoView';
+import { DevelopComparisonView } from './DevelopComparisonView';
 import { Rating } from './Controls';
 import { RetouchOverlay } from './RetouchOverlay';
 import { MaskOverlay } from './MaskOverlay';
@@ -13,10 +14,11 @@ import { photoDisplayName } from '../lib/library';
 import { FIT_VIEWPORT, normalizeViewport, panLimits } from '../lib/library-views';
 import { usePhotoPan } from '../hooks/usePhotoPan';
 import type { EditIntent } from '../lib/edit-intent';
+import type { ComparisonLayout, ComparisonMode } from '../lib/develop-comparison';
 import '../styles/library-views.css';
 
 export type DevelopView = 'after' | 'before' | 'compare';
-export type ComparisonLayout = 'left-right' | 'top-bottom';
+export type { ComparisonLayout, ComparisonMode } from '../lib/develop-comparison';
 
 interface Props {
   photo: Photo | null;
@@ -24,6 +26,8 @@ interface Props {
   onViewChange: (view: DevelopView) => void;
   comparisonLayout: ComparisonLayout;
   onComparisonLayoutChange: (layout: ComparisonLayout) => void;
+  comparisonMode: ComparisonMode;
+  onComparisonModeChange: (mode: ComparisonMode) => void;
   canWrite: boolean;
   onCopyAfterToBefore: () => void;
   tool: EditTool;
@@ -49,8 +53,9 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, onComparisonLayoutChange, canWrite, onCopyAfterToBefore, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
+export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, onComparisonLayoutChange, comparisonMode, onComparisonModeChange, canWrite, onCopyAfterToBefore, tool, cropRatio, cropResetVersion, maskId, onEdit, onMetadata, onRender, onGrid, onImport, onUndo, onRedo, canUndo, canRedo, onToolDone, retouchBrush, retouchSource, retouchSampling, retouchId, onRetouchSource, onRetouchSampling, onRetouchSelect }: Props) {
   const [viewport, setViewport] = useState(FIT_VIEWPORT);
+  const [comparisonViewport, setComparisonViewport] = useState(FIT_VIEWPORT);
   const zoom = viewport.zoom;
   const [crop, setCrop] = useState<Crop | null>(null);
   const [aspect, setAspect] = useState(1.5);
@@ -65,13 +70,14 @@ export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, 
   const activeView = tool === 'adjust' ? view : 'after';
   const compare = activeView === 'compare';
   const beforeOnly = activeView === 'before';
+  const displayZoom = compare ? comparisonViewport.zoom : zoom;
   const activeMask = photo?.edits.masks.find(mask => mask.id === maskId);
   const originalMaskMode = maskMode && activeMask?.coordinateSpace === 'original';
   const previewEdits = useMemo(() => photo ? (retouchMode ? {
     ...photo.edits, crop: null, rotation: 0, straighten: 0, flipHorizontal: false, perspective: defaultPerspective(), masks: [],
   } : originalMaskMode ? { ...photo.edits, crop: null, rotation: 0, straighten: 0, flipHorizontal: false, perspective: defaultPerspective() } : cropMode ? { ...photo.edits, crop: null } : photo.edits) : undefined, [photo?.edits, cropMode, retouchMode, originalMaskMode]);
 
-  useEffect(() => { setCrop(null); setViewport(FIT_VIEWPORT); }, [photo?.id, tool, activeView]);
+  useEffect(() => { setCrop(null); setViewport(FIT_VIEWPORT); setComparisonViewport(FIT_VIEWPORT); }, [photo?.id, tool, activeView]);
   useEffect(() => { setCrop(null); }, [cropResetVersion, photo?.edits.rotation, photo?.edits.straighten, photo?.edits.flipHorizontal, photo?.edits.perspective, photo?.historyIndex]);
   useEffect(() => { if (!stageRef.current) return; const observer = new ResizeObserver(([entry]) => setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height })); observer.observe(stageRef.current); return () => observer.disconnect(); }, []);
   useEffect(() => { if (photo) setAspect(retouchMode || originalMaskMode ? photo.width / photo.height : (photo.edits.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) * (photo.edits.crop && !cropMode ? photo.edits.crop.width / photo.edits.crop.height : 1)); }, [photo?.id, photo?.width, photo?.height, photo?.edits.rotation, photo?.edits.crop, cropMode, retouchMode, originalMaskMode]);
@@ -108,14 +114,17 @@ export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, 
   const panSize = { width: availableWidth, height: availableHeight };
   const limits = panLimits(imageSize, panSize, zoom);
   const pan = usePhotoPan({ enabled: canPan, resetKey: `${photo?.id}:${tool}:${activeView}`, viewport, imageSize, stageSize: panSize, onChange: setViewport });
-  const changeZoom = (value: number) => setViewport(current => normalizeViewport({ ...current, zoom: value }));
+  const changeZoom = (value: number) => {
+    const update = (current: typeof viewport) => normalizeViewport({ ...current, zoom: value });
+    if (compare) setComparisonViewport(update); else setViewport(update);
+  };
 
   return <main className="develop-workspace">
     <div className="workspace-heading"><div className="breadcrumb"><span>修改照片</span><span>/</span><strong>{photo ? photoDisplayName(photo) : '选择照片'}</strong></div><div className="heading-tools"><span className="save-hint">非破坏性编辑</span><button className="icon-button" aria-label="全屏工作区" title="全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void stageRef.current?.requestFullscreen(); }}><Maximize2 size={14} /></button></div></div>
     <div className={`photo-stage ${canPan ? 'photo-stage-pan' : ''} ${compare ? 'compare-stage' : ''} ${beforeOnly ? 'before-stage' : ''} ${cropMode ? 'crop-mode' : ''}`} ref={stageRef}>
       {photo ? <>
         <div className="image-info"><span>{photoDisplayName(photo)}</span><small>{photo.width} × {photo.height} · {photo.mime.split('/')[1]?.toUpperCase() ?? 'IMAGE'}</small></div>
-        {compare ? <div className={`comparison comparison-${comparisonLayout}`} aria-label={comparisonLayout === 'left-right' ? '左右完整对比' : '上下完整对比'}><div aria-label={photo.beforeSettings ? '修改前比较：自定义设置' : '修改前比较：默认'}><span className="comparison-label">修改前{photo.beforeSettings ? ' · 自定义' : ''}</span><PhotoCanvas key={`${photo.id}:before:${photo.beforeSettings ? 'custom' : 'default'}`} photo={photo} edits={photo.beforeSettings} before={photo.beforeSettings ? undefined : true} maxDimension={1000} /></div><div><span className="comparison-label">修改后</span><PhotoCanvas key={`${photo.id}:after`} photo={photo} maxDimension={1000} onRender={onRender} /></div></div> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : <div className={`image-positioner ${canPan && zoom > 1 ? 'can-pan' : ''} ${pan.dragging ? 'is-panning' : ''}`} data-zoom={zoom} data-pan-x={viewport.x} data-pan-y={viewport.y} style={{ width: renderedWidth * zoom, aspectRatio: aspect, transform: canPan ? `translate(${viewport.x * limits.x}px, ${viewport.y * limits.y}px)` : undefined }} ref={imageRef} onPointerDown={event => { if (cropMode) onPointerDown(event); else pan.onPointerDown(event); }} onPointerMove={event => { if (cropMode) moveCrop(event); else pan.onPointerMove(event); }} onPointerUp={event => { dragStart.current = null; pan.onPointerUp(event); }} onPointerCancel={event => { dragStart.current = null; pan.onPointerCancel(event); }} onLostPointerCapture={event => { dragStart.current = null; pan.onLostPointerCapture(event); }}>
+        {compare ? <DevelopComparisonView key={photo.id} photo={photo} layout={comparisonLayout} mode={comparisonMode} viewport={comparisonViewport} onViewportChange={setComparisonViewport} onAfterRender={onRender} /> : beforeOnly ? <BeforePhotoView key={photo.id} photo={photo} width={availableWidth} height={availableHeight} /> : <div className={`image-positioner ${canPan && zoom > 1 ? 'can-pan' : ''} ${pan.dragging ? 'is-panning' : ''}`} data-zoom={zoom} data-pan-x={viewport.x} data-pan-y={viewport.y} style={{ width: renderedWidth * zoom, aspectRatio: aspect, transform: canPan ? `translate(${viewport.x * limits.x}px, ${viewport.y * limits.y}px)` : undefined }} ref={imageRef} onPointerDown={event => { if (cropMode) onPointerDown(event); else pan.onPointerDown(event); }} onPointerMove={event => { if (cropMode) moveCrop(event); else pan.onPointerMove(event); }} onPointerUp={event => { dragStart.current = null; pan.onPointerUp(event); }} onPointerCancel={event => { dragStart.current = null; pan.onPointerCancel(event); }} onLostPointerCapture={event => { dragStart.current = null; pan.onLostPointerCapture(event); }}>
           <PhotoCanvas key={`canvas:${photo.id}`} photo={photo} edits={previewEdits} maskReferenceEdits={originalMaskMode ? photo.edits : undefined} onRender={onRender} />
           {retouchMode && <RetouchOverlay key={`retouch:${photo.id}`} imageWidth={photo.width} imageHeight={photo.height}
             settings={retouchBrush} source={retouchSource} sampling={retouchSampling}
@@ -131,12 +140,13 @@ export function DevelopWorkspace({ photo, view, onViewChange, comparisonLayout, 
     </div>
     <div className="image-toolbar"><div className="toolbar-group"><button className="icon-button" title="网格视图（G）" aria-label="网格视图" onClick={onGrid}><Grid2X2 size={16} /></button><button className={`icon-button ${activeView === 'after' ? 'active' : ''}`} title="单张视图 · 修改后" aria-label="单张视图" aria-pressed={activeView === 'after'} onClick={() => onViewChange('after')}><ImageIcon size={16} /></button><button className={`icon-button ${beforeOnly ? 'active' : ''}`} title="仅修改前（\）" aria-label="仅修改前" aria-pressed={beforeOnly} onClick={() => onViewChange(beforeOnly ? 'after' : 'before')} disabled={!photo}><HistoryViewIcon /></button><button className={`icon-button ${compare ? 'active' : ''}`} title="修改前后对比（Y）" aria-label="修改前后对比" aria-pressed={compare} onClick={() => onViewChange(compare ? 'after' : 'compare')} disabled={!photo}><Columns2 size={17} /></button><span className="toolbar-separator" /><button className="icon-button" title="撤销" aria-label="撤销" onClick={onUndo} disabled={!(canUndo ?? (photo && photo.historyIndex > 0))}><RotateCcw size={15} /></button><button className="icon-button" title="重做" aria-label="重做" onClick={onRedo} disabled={!(canRedo ?? (photo && photo.historyIndex < photo.history.length - 1))}><RotateCw size={15} /></button></div>
       {photo && <div className="toolbar-group toolbar-rating"><button className={`icon-button ${photo.flag === 'picked' ? 'active' : ''}`} title="标记留用" aria-label="标记留用" onClick={() => onMetadata({ flag: photo.flag === 'picked' ? 'none' : 'picked' })}><Flag size={14} fill={photo.flag === 'picked' ? 'currentColor' : 'none'} /></button><Rating value={photo.rating} onChange={(rating) => onMetadata({ rating })} /></div>}
-      {cropMode ? <button className="button primary compact" onClick={applyCrop}><CropIcon size={13} />完成裁剪</button> : retouchMode ? <button className="button primary compact" onClick={onToolDone}>完成修复</button> : maskMode ? <div className="toolbar-group"><label className="local-mask-overlay-options"><input type="checkbox" checked={showMaskOverlay} onChange={event => setShowMaskOverlay(event.target.checked)} />显示叠加</label><button className="button primary compact" onClick={onToolDone}>完成蒙版</button></div> : <div className="toolbar-group zoom-controls"><button className="icon-button" title="缩小" aria-label="缩小照片" disabled={!photo || activeView !== 'after' || zoom <= 1} onClick={() => changeZoom(zoom - 0.5)}><Minus size={12} /></button><button aria-label="适合窗口" title="倍率相对于适合窗口" disabled={!photo || activeView !== 'after'} onClick={() => changeZoom(1)}>{zoom === 1 ? '适合' : `${zoom}×`}</button><button className="icon-button" title="放大" aria-label="放大照片" disabled={!photo || activeView !== 'after' || zoom >= 4} onClick={() => changeZoom(zoom + 0.5)}><Plus size={12} /></button></div>}
+      {cropMode ? <button className="button primary compact" onClick={applyCrop}><CropIcon size={13} />完成裁剪</button> : retouchMode ? <button className="button primary compact" onClick={onToolDone}>完成修复</button> : maskMode ? <div className="toolbar-group"><label className="local-mask-overlay-options"><input type="checkbox" checked={showMaskOverlay} onChange={event => setShowMaskOverlay(event.target.checked)} />显示叠加</label><button className="button primary compact" onClick={onToolDone}>完成蒙版</button></div> : <div className="toolbar-group zoom-controls"><button className="icon-button" title="缩小" aria-label="缩小照片" disabled={!photo || beforeOnly || displayZoom <= 1} onClick={() => changeZoom(displayZoom - 0.5)}><Minus size={12} /></button><button aria-label="适合窗口" title="倍率相对于适合窗口，不代表原始像素 1:1" disabled={!photo || beforeOnly} onClick={() => changeZoom(1)}>{displayZoom === 1 ? '适合' : `${displayZoom}×`}</button><button className="icon-button" title="放大" aria-label="放大照片" disabled={!photo || beforeOnly || displayZoom >= 4} onClick={() => changeZoom(displayZoom + 0.5)}><Plus size={12} /></button></div>}
     </div>
     {photo && tool === 'adjust' && <div className="before-comparison-toolbar" aria-label="修改前比较选项">
-      <div className="toolbar-group" role="group" aria-label="完整对比布局">
-        <button className={`comparison-layout-button ${compare && comparisonLayout === 'left-right' ? 'active' : ''}`} aria-label="左右完整对比" aria-pressed={compare && comparisonLayout === 'left-right'} onClick={() => { onComparisonLayoutChange('left-right'); onViewChange('compare'); }}><Columns2 size={13} /><span>左右</span></button>
-        <button className={`comparison-layout-button ${compare && comparisonLayout === 'top-bottom' ? 'active' : ''}`} aria-label="上下完整对比" aria-pressed={compare && comparisonLayout === 'top-bottom'} onClick={() => { onComparisonLayoutChange('top-bottom'); onViewChange('compare'); }}><Rows2 size={13} /><span>上下</span></button>
+      <div className="toolbar-group" role="group" aria-label="对比布局">
+        <button className={`comparison-layout-button ${compare && comparisonLayout === 'left-right' ? 'active' : ''}`} aria-label="左右对比" aria-pressed={compare && comparisonLayout === 'left-right'} onClick={() => { onComparisonLayoutChange('left-right'); onViewChange('compare'); }}><Columns2 size={13} /><span>左右</span></button>
+        <button className={`comparison-layout-button ${compare && comparisonLayout === 'top-bottom' ? 'active' : ''}`} aria-label="上下对比" aria-pressed={compare && comparisonLayout === 'top-bottom'} onClick={() => { onComparisonLayoutChange('top-bottom'); onViewChange('compare'); }}><Rows2 size={13} /><span>上下</span></button>
+        <button className={`comparison-layout-button ${comparisonMode === 'split' ? 'active' : ''}`} aria-label="分屏对比" aria-pressed={comparisonMode === 'split'} title="切换完整对比与分屏对比" onClick={() => { onComparisonModeChange(comparisonMode === 'split' ? 'full' : 'split'); onViewChange('compare'); }}>分屏</button>
       </div>
       <button className="before-copy-button" aria-label="将当前设置用作修改前" title="将当前修改后的设置用作修改前基准" disabled={!canWrite} onClick={() => { if (canWrite) onCopyAfterToBefore(); }}><ArrowLeftToLine size={13} /><span>当前设置 → 修改前</span></button>
     </div>}

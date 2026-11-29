@@ -147,11 +147,30 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .rating .rated { color: #c5c5cd; }
 .rating.small { gap: 2px; }
 .rating.small button { padding: 1px; }
-.comparison { display: flex; gap: 18px; align-items: center; width: 100%; height: 100%; min-height: 0; }
-.comparison > div { flex: 1 1 0; width: 50%; height: 100%; position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
-.comparison-top-bottom { flex-direction: column; }
-.comparison-top-bottom > div { width: 100%; height: calc((100% - 18px) / 2); }
-.comparison canvas { max-width: 100%; max-height: calc(100% - 40px); min-height: 0; width: auto; height: auto; object-fit: contain; }
+.compare-stage { overflow: hidden; }
+.comparison { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 18px; position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; user-select: none; }
+.comparison-top-bottom { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.comparison-side { min-width: 0; min-height: 0; position: relative; display: grid; grid-template-rows: 20px minmax(0, 1fr); gap: 6px; background: #1b1b1e; }
+.comparison-side > .comparison-label { display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.comparison-pane { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; overflow: hidden; background: #1b1b1e; }
+.comparison-photo-positioner { flex: 0 0 auto; will-change: transform; }
+.comparison-photo-positioner > canvas { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+.comparison.can-pan { cursor: grab; touch-action: none; }
+.comparison.is-panning { cursor: grabbing; }
+.comparison-seam { display: none; pointer-events: none; }
+.comparison-mode-split { display: block; }
+.comparison-mode-split > .comparison-side { position: absolute; inset: 0; display: block; }
+.comparison-mode-split .comparison-pane { position: absolute; inset: 0; }
+.comparison-mode-split .comparison-label { position: absolute; top: 8px; left: 8px; z-index: 1; padding: 4px 6px; border-radius: 2px; background: #1b1b1ecc; }
+.comparison-mode-split .comparison-after .comparison-label { left: auto; right: 8px; }
+.comparison-mode-split.comparison-left-right .comparison-before { clip-path: inset(0 50% 0 0); }
+.comparison-mode-split.comparison-left-right .comparison-after { clip-path: inset(0 0 0 50%); }
+.comparison-mode-split.comparison-top-bottom .comparison-before { clip-path: inset(0 0 50% 0); }
+.comparison-mode-split.comparison-top-bottom .comparison-after { clip-path: inset(50% 0 0 0); }
+.comparison-mode-split.comparison-top-bottom .comparison-after .comparison-label { top: auto; bottom: 8px; }
+.comparison-mode-split > .comparison-seam { display: block; position: absolute; z-index: 2; background: #a8a8b4; box-shadow: 0 0 1px #17171a; }
+.comparison-mode-split.comparison-left-right > .comparison-seam { width: 1px; top: 0; bottom: 0; left: 50%; transform: translateX(-50%); }
+.comparison-mode-split.comparison-top-bottom > .comparison-seam { height: 1px; left: 0; right: 0; top: 50%; transform: translateY(-50%); }
 .comparison-label { flex-shrink: 0; font-size: 10px; color: #9797a3; letter-spacing: 2px; }
 .before-only-view { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .before-photo-positioner { flex: 0 0 auto; min-width: 0; max-width: 100%; box-shadow: 0 5px 20px #0003; }
@@ -385,9 +404,7 @@ kbd { font: 9px ui-monospace, monospace; color: #babac9; border: 1px solid #4747
   .toast { bottom: 165px; font-size: 10px; padding: 12px 14px; }
   .loading-overlay { top: 123px; }
   .comparison { gap: 12px; }
-  .comparison > div { gap: 5px; }
-  .comparison-top-bottom > div { height: calc((100% - 12px) / 2); }
-  .comparison canvas { width: auto; max-width: 100%; min-height: 0; }
+  .comparison-side { grid-template-rows: 16px minmax(0, 1fr); gap: 5px; }
   .comparison-label { font-size: 8px; }
   .photo-grid { grid-template-columns: repeat(auto-fill,minmax(143px,1fr)); gap: 10px; padding: 13px; }
   .photo-card { padding-left: 7px; padding-right: 7px; }

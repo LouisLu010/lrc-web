@@ -98,6 +98,16 @@ describe('Develop Before app integration', () => {
     expect(window.matchMedia).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves split mode independently of direction, view and active photo without changing histogram context', async () => {
+    await render(); expect(develop.comparisonMode).toBe('full'); await key('y');
+    const context = vi.mocked(usePhotoHistogram).mock.lastCall?.[2];
+    await act(async () => develop.onComparisonModeChange('split')); await act(async () => develop.onComparisonLayoutChange('top-bottom'));
+    expect(develop.comparisonMode).toBe('split'); expect(vi.mocked(usePhotoHistogram).mock.lastCall?.[2]).toBe(context);
+    await key('y'); await key('y'); expect(develop.comparisonMode).toBe('split');
+    const photo = makePhoto('b'); catalog = { ...catalog, photos: [photo], activePhoto: photo, selectedId: photo.id }; await render();
+    expect(develop.comparisonMode).toBe('split'); expect(develop.comparisonLayout).toBe('top-bottom');
+  });
+
   it('sets only the active photo baseline and closes phone drawers on successful current/history writes', async () => {
     await render();
     await act(async () => button('打开调整面板').click()); expect(container.querySelector('.mobile-inspector-open')).not.toBeNull();

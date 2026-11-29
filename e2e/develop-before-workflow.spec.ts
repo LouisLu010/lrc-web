@@ -8,8 +8,8 @@ type StoredPhotos = Record<string, PhotoRecord>;
 const photoButton = (page: Page, name: string) => page.getByRole('button', { name: `切换到 ${name}`, exact: true });
 const main = (page: Page) => page.locator('.image-positioner > .photo-canvas');
 const beforeOnly = (page: Page) => page.locator('.before-photo-positioner > .photo-canvas');
-const before = (page: Page) => page.locator('.comparison > div').first().locator('canvas');
-const after = (page: Page) => page.locator('.comparison > div').last().locator('canvas');
+const before = (page: Page) => page.locator('.comparison-before canvas');
+const after = (page: Page) => page.locator('.comparison-after canvas');
 const input = (page: Page, label: string) => page.getByRole('spinbutton', { name: `${label}数值`, exact: true });
 const currentBefore = (page: Page) => page.getByRole('button', { name: '将当前设置用作修改前', exact: true });
 const historyBefore = (page: Page, id: string) => page.locator(`.history-entry[data-history-id="${id}"] .history-before-button`);
@@ -87,8 +87,8 @@ async function geometry(page: Page, canvas: Locator) {
   expect(box.y).toBeGreaterThanOrEqual(stage.y - 1); expect(box.y + box.height).toBeLessThanOrEqual(stage.y + stage.height + 1);
 }
 async function layout(page: Page, direction: 'left-right' | 'top-bottom') {
-  await page.getByRole('button', { name: direction === 'left-right' ? '左右完整对比' : '上下完整对比', exact: true }).click();
-  await expect(page.locator('.comparison')).toHaveClass(`comparison comparison-${direction}`); await expect(before(page)).toHaveAttribute('data-ready', 'true'); await expect(after(page)).toHaveAttribute('data-ready', 'true');
+  await page.getByRole('button', { name: direction === 'left-right' ? '左右对比' : '上下对比', exact: true }).click();
+  await expect(page.locator('.comparison')).toHaveClass(new RegExp(`\\bcomparison-${direction}\\b`)); await expect(before(page)).toHaveAttribute('data-ready', 'true'); await expect(after(page)).toHaveAttribute('data-ready', 'true');
   const first = (await before(page).boundingBox())!; const second = (await after(page).boundingBox())!;
   if (direction === 'left-right') expect(first.x + first.width).toBeLessThanOrEqual(second.x); else expect(first.y + first.height).toBeLessThanOrEqual(second.y);
   await geometry(page, before(page)); await geometry(page, after(page));
@@ -229,12 +229,12 @@ test.describe('mobile Before workflow', () => {
     const historyToggle = page.getByRole('button', { name: '历史记录', exact: true }); if (await historyToggle.getAttribute('aria-expanded') !== 'true') await historyToggle.tap(); await historyBefore(page, historyId).tap(); await saved(page);
     for (const name of ['打开目录面板', '打开调整面板']) await expect(page.getByRole('button', { name, exact: true })).toHaveAttribute('aria-expanded', 'false');
     await geometry(page, before(page)); await geometry(page, after(page)); await page.screenshot({ path: '/tmp/lrc-qa/develop-before-mobile-top-bottom.png' });
-    await page.getByRole('button', { name: '左右完整对比', exact: true }).tap(); await expect(page.locator('.comparison-left-right')).toBeVisible();
+    await page.getByRole('button', { name: '左右对比', exact: true }).tap(); await expect(page.locator('.comparison-left-right')).toBeVisible();
     const first = (await before(page).boundingBox())!; const second = (await after(page).boundingBox())!; expect(first.x + first.width).toBeLessThanOrEqual(second.x); await geometry(page, before(page)); await geometry(page, after(page));
     await page.setViewportSize({ width: 900, height: 900 }); await page.setViewportSize({ width: 390, height: 844 }); await expect(page.locator('.comparison-left-right')).toBeVisible(); await page.screenshot({ path: '/tmp/lrc-qa/develop-before-mobile-left-right.png' });
     await page.getByRole('button', { name: '仅修改前', exact: true }).tap(); await expect(beforeOnly(page)).toHaveAttribute('data-ready', 'true'); await geometry(page, beforeOnly(page)); await page.screenshot({ path: '/tmp/lrc-qa/develop-before-mobile-only.png' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    for (const button of [currentBefore(page), page.getByRole('button', { name: '仅修改前', exact: true }), page.getByRole('button', { name: '左右完整对比', exact: true }), page.getByRole('button', { name: '上下完整对比', exact: true })]) { const box = (await button.boundingBox())!; expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390); }
+    for (const button of [currentBefore(page), page.getByRole('button', { name: '仅修改前', exact: true }), page.getByRole('button', { name: '左右对比', exact: true }), page.getByRole('button', { name: '上下对比', exact: true })]) { const box = (await button.boundingBox())!; expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(390); }
     expect((await current(page, sampleName)).beforeSettings).toEqual(old.edits); expect(errors).toEqual([]);
   });
 });
