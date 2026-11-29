@@ -5,6 +5,7 @@ import { useCatalog } from './hooks/useCatalog';
 import { applyPhotoEdits } from './lib/catalog';
 import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
 import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
+import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } from './lib/retouch';
 import { Sidebar } from './components/Sidebar';
 import { Inspector, type EditTool } from './components/Inspector';
 import { DevelopWorkspace } from './components/DevelopWorkspace';
@@ -31,6 +32,10 @@ export default function App() {
   const [cropRatio, setCropRatio] = useState(0);
   const [cropResetVersion, setCropResetVersion] = useState(0);
   const [maskId, setMaskId] = useState<string | null>(null);
+  const [retouchBrush, setRetouchBrush] = useState<RetouchBrushSettings>(DEFAULT_RETOUCH_BRUSH);
+  const [retouchSource, setRetouchSource] = useState<RetouchPoint | null>(null);
+  const [retouchSampling, setRetouchSampling] = useState(false);
+  const [retouchId, setRetouchId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const [clipboard, setClipboard] = useState<EditSettings | null>(null);
   const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | null>(null);
@@ -49,7 +54,8 @@ export default function App() {
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 3800); return () => clearTimeout(timeout); }, [toast]);
-  useEffect(() => { setMaskId(null); setHistogram(null); }, [selectedId]);
+  useEffect(() => { setMaskId(null); setHistogram(null); setRetouchSource(null); setRetouchId(null); setRetouchSampling(false); }, [selectedId]);
+  useEffect(() => { if (retouchId && !activePhoto?.edits.retouches.some(stroke => stroke.id === retouchId)) setRetouchId(null); }, [activePhoto?.edits.retouches, retouchId]);
   useEffect(() => {
     if (ready && selectedId && !filteredPhotos.some(photo => photo.id === selectedId)) {
       setSelectedId(filteredPhotos[0]?.id ?? null);
@@ -92,6 +98,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target as HTMLElement;
       if (target.closest('input, textarea, select, [contenteditable="true"]') || dialog || document.querySelector('dialog[open]') || !ready) return;
       const command = event.metaKey || event.ctrlKey;
@@ -103,7 +110,8 @@ export default function App() {
       else if (!command && key === 'g') setModule('library');
       else if (!command && key === 'd') setModule('develop');
       else if (!command && key === 'r') { setModule('develop'); setTool('crop'); }
-      else if (!command && (key === 'y' || key === '\\')) setCompare(value => !value);
+      else if (!command && key === 'q') { setModule('develop'); setTool('retouch'); setCompare(false); }
+      else if (!command && (key === 'y' || key === '\\')) { setTool('adjust'); setCompare(value => !value); }
       else if (module === 'library' || module === 'develop') {
         if (key === 'arrowright') { event.preventDefault(); navigatePhoto(1); }
         else if (key === 'arrowleft') { event.preventDefault(); navigatePhoto(-1); }
@@ -133,8 +141,10 @@ export default function App() {
         onSelectAll={() => setSelectedIds(filteredPhotos.map(photo => photo.id))}
         onClearFilter={() => updateFilter(INITIAL_FILTER)}
       /> : module === 'develop' ? <DevelopWorkspace
-        photo={activePhoto} compare={compare} onCompare={() => setCompare(value => !value)}
+        photo={activePhoto} compare={compare} onCompare={() => { setTool('adjust'); setCompare(value => !value); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
+        retouchBrush={retouchBrush} retouchSource={retouchSource} retouchSampling={retouchSampling} retouchId={retouchId}
+        onRetouchSource={setRetouchSource} onRetouchSampling={setRetouchSampling} onRetouchSelect={setRetouchId}
         onEdit={catalog.updateEdits} onMetadata={updateMetadata} onRender={handleRender}
         onGrid={() => setModule('library')} onImport={() => { if (catalog.canWrite) setDialog('import'); }}
         onUndo={catalog.undo} onRedo={catalog.redo} onToolDone={() => setTool('adjust')}
@@ -144,7 +154,10 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
-        onTool={(value) => { setTool(value); setModule('develop'); }}
+        onTool={(value) => { setTool(value); setModule('develop'); if (value === 'retouch') setCompare(false); }}
+        retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}
+        retouchSource={retouchSource} retouchSampling={retouchSampling} onRetouchSampling={setRetouchSampling}
+        retouchId={retouchId} onRetouchSelect={setRetouchId}
         onEdit={catalog.updateEdits} onMetadata={updateMetadata} onAuto={() => void autoEdit()}
         onReset={() => { setCropResetVersion(value => value + 1); catalog.resetEdits(); }}
         onCopy={copySettings} onPaste={pasteSettings} hasCopied={!!clipboard}

@@ -175,6 +175,14 @@ describe('pixel processing', () => {
 });
 
 describe('histograms and automatic adjustments', () => {
+  it('applies color grading after monochrome conversion and retains alpha', () => {
+    const edits = defaultEdits();
+    edits.colorGrading.global = { hue: 30, saturation: 60, luminance: 0 };
+    const result = process(rgba([80, 120, 160, 160]), { monochrome: true, colorGrading: edits.colorGrading });
+    expect(result[0]).toBeGreaterThan(result[2]);
+    expect(result[3]).toBe(160);
+  });
+
   it('counts visible pixels in all channels and ignores transparency', () => {
     const result = computeHistogram(rgba([255, 0, 0], [0, 255, 0], [1, 2, 3, 0]));
     expect(result.red[255]).toBe(1);
@@ -312,6 +320,32 @@ describe('canvas rendering and image export', () => {
     const canvas = renderPhoto(image, { ...defaultEdits(), crop: { x: 100, y: 100, width: -1, height: -1 } }, { before: true });
     expect(canvas.width).toBeGreaterThanOrEqual(1);
     expect(canvas.height).toBeGreaterThanOrEqual(1);
+  });
+
+  it('retains perspective geometry in before/after while only retouching the after view', () => {
+    const contexts = mockCanvas();
+    const edits = defaultEdits();
+    edits.perspective.vertical = 25;
+    edits.crop = { x: 0.2, y: 0.1, width: 0.6, height: 0.7 };
+    edits.retouches = [{ id: 'stroke', mode: 'clone', points: [{ x: 0.6, y: 0.5 }], source: { x: 0.3, y: 0.5 }, radius: 0.04, feather: 30, opacity: 100 }];
+    const before = renderPhoto(image, edits, { before: true, maxDimension: 120 });
+    const beforeContextCount = contexts.length;
+    const after = renderPhoto(image, edits, { maxDimension: 120 });
+    expect([before.width, before.height]).toEqual([after.width, after.height]);
+    expect(beforeContextCount).toBe(2);
+    expect(contexts.length - beforeContextCount).toBe(3);
+    expect(contexts[beforeContextCount + 1].putImageData).toHaveBeenCalledOnce();
+    expect(contexts[beforeContextCount].putImageData).toHaveBeenCalledTimes(2);
+  });
+
+  it('limits full source buffers for cropped perspective exports', () => {
+    mockCanvas();
+    const edits = defaultEdits();
+    edits.perspective.vertical = 20;
+    edits.crop = { x: 0, y: 0, width: 0.1, height: 0.1 };
+    expect(() => renderPhoto({ width: 10000, height: 10000 } as HTMLCanvasElement, edits, { maxDimension: 0 })).toThrow('Full-resolution');
+    const canvas = renderPhoto({ width: 10000, height: 10000 } as HTMLCanvasElement, edits, { maxDimension: 50 });
+    expect([canvas.width, canvas.height]).toEqual([50, 50]);
   });
 
   it('reports invalid dimensions and canvas allocation errors', () => {

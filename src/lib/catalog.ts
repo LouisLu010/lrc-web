@@ -1,5 +1,5 @@
 import * as exifr from 'exifr';
-import { defaultEdits } from './defaults';
+import { defaultEdits, normalizeEdits } from './defaults';
 import type { EditSettings, Photo, PhotoMetadata, PhotoRecord } from '../types';
 
 const SUPPORTED_EXTENSIONS = /\.(jpe?g|png|webp|gif)$/i;
@@ -118,7 +118,12 @@ export async function importPhotoFile(file: File): Promise<Photo> {
 }
 
 export function hydratePhoto(record: PhotoRecord): Photo {
-  return { ...record, url: record.blob ? URL.createObjectURL(record.blob) : record.source };
+  return {
+    ...record,
+    edits: normalizeEdits(record.edits),
+    history: record.history.map(entry => ({ ...entry, settings: normalizeEdits(entry.settings) })),
+    url: record.blob ? URL.createObjectURL(record.blob) : record.source,
+  };
 }
 
 export function releasePhoto(photo: Photo): void {
@@ -141,7 +146,7 @@ export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, labe
 
 export function restorePhotoHistory(photo: Photo, index: number): Photo {
   if (!Number.isInteger(index) || index < 0 || index >= photo.history.length || index === photo.historyIndex) return photo;
-  return { ...photo, edits: structuredClone(photo.history[index].settings), historyIndex: index };
+  return { ...photo, edits: normalizeEdits(photo.history[index].settings), historyIndex: index };
 }
 
 export function normalizePhotoPatch(patch: Partial<PhotoRecord>): Partial<PhotoRecord> {

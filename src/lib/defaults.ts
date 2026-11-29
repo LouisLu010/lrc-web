@@ -1,4 +1,6 @@
 import type { EditSettings, HslChannel, Preset } from '../types';
+import { defaultColorGrading } from './color-grading';
+import { defaultPerspective } from './perspective';
 
 export const HSL_CHANNELS: HslChannel[] = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 
@@ -11,7 +13,31 @@ export function defaultEdits(): EditSettings {
     curve: [{ x: 0, y: 0 }, { x: 0.25, y: 0.25 }, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.75 }, { x: 1, y: 1 }],
     hsl: Object.fromEntries(HSL_CHANNELS.map((channel) => [channel, { hue: 0, saturation: 0, luminance: 0 }])) as EditSettings['hsl'],
     masks: [],
+    colorGrading: defaultColorGrading(),
+    perspective: defaultPerspective(),
+    retouches: [],
   };
+}
+
+/** 旧目录和历史步骤在读取时补齐新参数，不改变原有处理值。 */
+export function normalizeEdits(settings: Partial<EditSettings> | undefined): EditSettings {
+  const defaults = defaultEdits();
+  const grading = settings?.colorGrading;
+  return structuredClone({
+    ...defaults,
+    ...settings,
+    hsl: Object.fromEntries(HSL_CHANNELS.map(channel => [channel, { ...defaults.hsl[channel], ...settings?.hsl?.[channel] }])) as EditSettings['hsl'],
+    colorGrading: {
+      ...defaults.colorGrading,
+      ...grading,
+      shadows: { ...defaults.colorGrading.shadows, ...grading?.shadows },
+      midtones: { ...defaults.colorGrading.midtones, ...grading?.midtones },
+      highlights: { ...defaults.colorGrading.highlights, ...grading?.highlights },
+      global: { ...defaults.colorGrading.global, ...grading?.global },
+    },
+    perspective: { ...defaults.perspective, ...settings?.perspective },
+    retouches: settings?.retouches ?? [],
+  });
 }
 
 export const PRESETS: Preset[] = [

@@ -1,0 +1,32 @@
+.color-grading-panel { min-width: 0; }
+.color-grading-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; background: #1b1b1e; border: 1px solid #333337; border-radius: 4px; }
+.color-grading-tabs > button { min-width: 0; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 8px 2px; color: #9898a2; border-radius: 2px; font-size: 10px; line-height: 1.2; }
+.color-grading-tabs > button.active { color: #dce7f1; background: #343840; }
+.color-grading-tabs > button:hover { color: #ececf1; }
+.grading-tone-icon { width: 12px; height: 12px; display: block; border-radius: 50%; border: 1px solid currentColor; }
+.grading-tone-icon.shadows { background: #414149; }
+.grading-tone-icon.midtones { background: linear-gradient(90deg, #a4a4ad 50%, transparent 50%); }
+.grading-tone-icon.highlights { background: #c9c9d0; }
+.grading-tone-icon.global { box-shadow: inset 0 0 0 2px #252529; background: #a4a4ad; }
+.grading-change-dot { width: 3px; height: 3px; border-radius: 50%; position: absolute; top: 5px; right: 5px; background: #9ccafa; }
+.grading-wheel-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 14px 1px 6px; color: #c5c5cf; font-size: 11px; }
+.grading-wheel-header .text-button { color: #8f8f9a; font-size: 10px; }
+.grading-wheel-wrap { padding: 5px 16px 7px; display: flex; justify-content: center; }
+.grading-color-wheel { position: relative; width: min(100%, 166px); aspect-ratio: 1; border-radius: 50%; border: 1px solid #ffffff22; background: radial-gradient(circle, #aaaab0 0%, #a3a3a800 70%), conic-gradient(from 90deg, #ce5a5a, #c8bd5f, #62b56b, #60b6ba, #656fc2, #b166bf, #ce5a5a); box-shadow: 0 2px 8px #0003; cursor: crosshair; touch-action: none; user-select: none; }
+.grading-color-wheel:focus-visible { outline: 2px solid #9ccafa; outline-offset: 4px; }
+.grading-wheel-crosshair { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; transform: translate(-50%, -50%); pointer-events: none; }
+.grading-wheel-crosshair::before, .grading-wheel-crosshair::after { content: ''; display: block; position: absolute; background: #20202690; }
+.grading-wheel-crosshair::before { width: 9px; height: 1px; top: 4px; }
+.grading-wheel-crosshair::after { height: 9px; width: 1px; left: 4px; }
+.grading-wheel-indicator { position: absolute; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #f4f4f5; box-shadow: 0 0 0 1px #242429, 0 1px 4px #0007; transform: translate(-50%, -50%); pointer-events: none; }
+.grading-wheel-hint { margin: 3px 0 14px; text-align: center; color: #93939d; font-size: 9px; line-height: 1.5; }
+.color-grading-panel .adjustment { grid-template-columns: minmax(0, 1fr) 38px; grid-template-rows: auto 13px; row-gap: 2px; min-height: 40px; margin-bottom: 5px; }
+.color-grading-panel .adjustment-label label { white-space: nowrap; }
+.color-grading-panel .number-input { grid-column: 2; }
+.color-grading-panel .adjustment input[type='range'] { grid-column: 1 / -1; grid-row: 2; }
+.grading-blend-controls { margin-top: 14px; padding-top: 12px; border-top: 1px solid #343438; }
+.grading-balance-legend { display: flex; justify-content: space-between; margin-top: -4px; color: #82828c; font-size: 9px; }
+@media (max-width: 700px) {
+  .color-grading-tabs > button { min-height: 44px; }
+  .grading-wheel-header .text-button { min-height: 32px; }
+}

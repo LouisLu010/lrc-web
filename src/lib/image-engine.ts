@@ -1,4 +1,7 @@
 import type { CurvePoint, EditSettings, ExportOptions, HistogramData, HslChannel, Photo } from '../types';
+import { applyColorGrading, createColorGradingLookup } from './color-grading';
+import { hasPerspective, warpPerspective } from './perspective';
+import { applyRetouches } from './retouch';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -169,7 +172,9 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const curveIsNeutral = !edits.curve.length || (edits.curve[0].x === 0 && edits.curve.at(-1)!.x === 1 && edits.curve.every((point) => point.x === point.y));
   const hslIsNeutral = channelCenters.every(([key]) => !edits.hsl[key] || (!edits.hsl[key].hue && !edits.hsl[key].saturation && !edits.hsl[key].luminance));
   const masksAreNeutral = edits.masks.every((mask) => !mask.exposure && !mask.temperature && !mask.saturation);
-  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && hslIsNeutral && masksAreNeutral) {
+  const grading = createColorGradingLookup(edits.colorGrading);
+  const graded: [number, number, number] = [0, 0, 0];
+  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && hslIsNeutral && masksAreNeutral && !grading) {
     output.set(data);
     return output;
   }
@@ -257,6 +262,10 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
       b = lum + (b - lum) * localSaturation;
     }
     if (edits.monochrome) r = g = b = luminance(r, g, b);
+    if (grading) {
+      applyColorGrading(r, g, b, grading, graded);
+      r = graded[0]; g = graded[1]; b = graded[2];
+    }
     if (vignette) {
       const distance = Math.hypot((nx - 0.5) * Math.SQRT2, (ny - 0.5) * Math.SQRT2);
       const edge = clamp((distance - 0.2) / 0.8) ** 2;
@@ -306,7 +315,7 @@ function canvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   return context;
 }
 
-/** 裁剪坐标属于旋转和拉直后的画面；before 保留几何操作以对齐前后对比。 */
+/** 修复使用原图坐标；旋转、拉直与透视之后裁剪。before 保留几何操作。 */
 export function renderPhoto(image: CanvasImageSource, edits: EditSettings, options: { maxDimension?: number; before?: boolean } = {}): HTMLCanvasElement {
   const source = image as unknown as { naturalWidth?: number; naturalHeight?: number; videoWidth?: number; videoHeight?: number; width?: number; height?: number };
   const sourceWidth = source.naturalWidth ?? source.videoWidth ?? source.width ?? 0;
@@ -337,14 +346,57 @@ export function renderPhoto(image: CanvasImageSource, edits: EditSettings, optio
   const cosine = Math.cos(straightAngle);
   // 拉直时自动放大至覆盖整个矩形，不在边角留下透明区域。
   const fillScale = Math.max(cosine + sine * fullHeight / fullWidth, cosine + sine * fullWidth / fullHeight);
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.translate((0.5 - cropX) * fullWidth * scale, (0.5 - cropY) * fullHeight * scale);
-  context.scale(scale * (edits.flipHorizontal ? -1 : 1), scale);
-  context.rotate(rotation * Math.PI / 180 + straightAngle);
-  context.scale(fillScale, fillScale);
-  context.drawImage(image, -sourceWidth / 2, -sourceHeight / 2, sourceWidth, sourceHeight);
-  context.setTransform(1, 0, 0, 1, 0, 0);
+  const perspectiveActive = hasPerspective(edits.perspective);
+  const retouchActive = !options.before && Boolean(edits.retouches?.some(stroke => !Number.isFinite(stroke.opacity) || stroke.opacity > 0));
+  const workScale = Math.min(scale, MAX_CANVAS_EDGE / Math.max(sourceWidth, sourceHeight), Math.sqrt(MAX_CANVAS_PIXELS / (sourceWidth * sourceHeight)));
+  if ((retouchActive || perspectiveActive) && !maximum && workScale < 1) {
+    throw new Error('Full-resolution retouching or perspective exceeds the 32 megapixel / 16384 pixel browser limit. Choose a smaller export dimension.');
+  }
+  let retouchCanvas: HTMLCanvasElement | undefined;
+  if (retouchActive) {
+    retouchCanvas = document.createElement('canvas');
+    retouchCanvas.width = Math.max(1, Math.floor(sourceWidth * workScale));
+    retouchCanvas.height = Math.max(1, Math.floor(sourceHeight * workScale));
+    const retouchContext = canvasContext(retouchCanvas);
+    retouchContext.drawImage(image, 0, 0, retouchCanvas.width, retouchCanvas.height);
+    const pixels = retouchContext.getImageData(0, 0, retouchCanvas.width, retouchCanvas.height);
+    const repaired = applyRetouches(pixels.data, retouchCanvas.width, retouchCanvas.height, edits.retouches);
+    // 只覆盖真正修复的纹理，画面其他区域继续直接从原图采样。
+    for (let i = 0; i < repaired.length; i += 4) {
+      repaired[i + 3] = repaired[i + 3] && (repaired[i] !== pixels.data[i] || repaired[i + 1] !== pixels.data[i + 1] || repaired[i + 2] !== pixels.data[i + 2]) ? 255 : 0;
+    }
+    pixels.data.set(repaired);
+    retouchContext.putImageData(pixels, 0, 0);
+  }
+  const drawGeometry = (target: CanvasRenderingContext2D, ratio: number, x: number, y: number) => {
+    target.imageSmoothingEnabled = true;
+    target.imageSmoothingQuality = 'high';
+    target.translate((0.5 - x) * fullWidth * ratio, (0.5 - y) * fullHeight * ratio);
+    target.scale(ratio * (edits.flipHorizontal ? -1 : 1), ratio);
+    target.rotate(rotation * Math.PI / 180 + straightAngle);
+    target.scale(fillScale, fillScale);
+    target.drawImage(image, -sourceWidth / 2, -sourceHeight / 2, sourceWidth, sourceHeight);
+    if (retouchCanvas) {
+      // source-atop 保留底图透明度，羽化后的替换颜色已经在修复算法中计算。
+      target.globalCompositeOperation = 'source-atop';
+      target.drawImage(retouchCanvas, -sourceWidth / 2, -sourceHeight / 2, sourceWidth, sourceHeight);
+      target.globalCompositeOperation = 'source-over';
+    }
+    target.setTransform(1, 0, 0, 1, 0, 0);
+  };
+  if (perspectiveActive) {
+    const geometry = document.createElement('canvas');
+    geometry.width = Math.max(1, Math.floor(fullWidth * workScale));
+    geometry.height = Math.max(1, Math.floor(fullHeight * workScale));
+    const geometryContext = canvasContext(geometry);
+    drawGeometry(geometryContext, workScale, 0, 0);
+    const input = geometryContext.getImageData(0, 0, geometry.width, geometry.height);
+    const pixels = context.getImageData(0, 0, width, height);
+    pixels.data.set(warpPerspective(input.data, geometry.width, geometry.height, width, height, edits.perspective, { x: cropX, y: cropY, width: cropWidth, height: cropHeight }));
+    context.putImageData(pixels, 0, 0);
+    geometry.width = 0; geometry.height = 0;
+  } else drawGeometry(context, scale, cropX, cropY);
+  if (retouchCanvas) { retouchCanvas.width = 0; retouchCanvas.height = 0; }
   if (!options.before) {
     const pixels = context.getImageData(0, 0, width, height);
     pixels.data.set(processPixels(pixels.data, width, height, edits));

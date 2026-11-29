@@ -1,3 +1,7 @@
+import type { ColorGradingSettings } from './lib/color-grading';
+import type { PerspectiveSettings } from './lib/perspective';
+import type { RetouchStroke } from './lib/retouch';
+
 export type Module = 'library' | 'develop' | 'book' | 'slideshow' | 'print' | 'web';
 export type ColorLabel = 'none' | 'red' | 'yellow' | 'green' | 'blue' | 'purple';
 export type Flag = 'none' | 'picked' | 'rejected';
@@ -40,6 +44,9 @@ export interface EditSettings {
   curve: CurvePoint[];
   hsl: Record<HslChannel, HslAdjustment>;
   masks: LocalMask[];
+  colorGrading: ColorGradingSettings;
+  perspective: PerspectiveSettings;
+  retouches: RetouchStroke[];
 }
 export interface EditHistoryEntry {
   id: string;

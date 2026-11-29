@@ -1,13 +1,17 @@
 import { useState } from 'react';
-import { SlidersHorizontal, Crop, CircleDashed, RotateCcw, RotateCw, FlipHorizontal2, Plus, Trash2, WandSparkles, Flag, X } from 'lucide-react';
+import { SlidersHorizontal, Crop, CircleDashed, RotateCcw, RotateCw, FlipHorizontal2, Plus, Trash2, WandSparkles, Flag, X, Bandage } from 'lucide-react';
 import type { ColorLabel, EditSettings, HistogramData, HslChannel, LocalMask, Photo, PhotoRecord } from '../types';
 import { defaultEdits, HSL_CHANNELS } from '../lib/defaults';
 import { formatBytes } from '../lib/library';
 import { Histogram } from './Histogram';
 import { Panel, Rating, Slider } from './Controls';
 import { ToneCurve } from './ToneCurve';
+import { ColorGradingPanel } from './ColorGradingPanel';
+import { TransformPanel } from './TransformPanel';
+import { RetouchPanel } from './RetouchPanel';
+import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
 
-export type EditTool = 'adjust' | 'crop' | 'mask';
+export type EditTool = 'adjust' | 'crop' | 'mask' | 'retouch';
 export const COLOR_LABELS: { value: ColorLabel; name: string; color: string }[] = [
   { value: 'red', name: '红色', color: '#d87370' }, { value: 'yellow', name: '黄色', color: '#d9bb68' },
   { value: 'green', name: '绿色', color: '#83ab82' }, { value: 'blue', name: '蓝色', color: '#6c9fd0' },
@@ -34,9 +38,16 @@ interface Props {
   onCropRatio: (ratio: number) => void;
   onCropReset: () => void;
   library: boolean;
+  retouchBrush: RetouchBrushSettings;
+  onRetouchBrush: (patch: Partial<RetouchBrushSettings>) => void;
+  retouchSource: RetouchPoint | null;
+  retouchSampling: boolean;
+  onRetouchSampling: (value: boolean) => void;
+  retouchId: string | null;
+  onRetouchSelect: (id: string | null) => void;
 }
 
-export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library }: Props) {
+export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
   const edits = photo?.edits ?? defaultEdits();
   const editNumber = (key: keyof EditSettings, label: string) => (value: number) => onEdit({ [key]: value }, label);
@@ -49,10 +60,18 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
     {!library && <div className="edit-tools" role="toolbar" aria-label="编辑工具">
       <button className={tool === 'adjust' ? 'active' : ''} onClick={() => onTool('adjust')} title="调整参数" aria-label="调整参数"><SlidersHorizontal size={18} /><span>调整</span></button>
       <button className={tool === 'crop' ? 'active' : ''} onClick={() => onTool('crop')} title="裁剪（R）" aria-label="裁剪工具"><Crop size={18} /><span>裁剪</span></button>
+      <button className={tool === 'retouch' ? 'active' : ''} onClick={() => onTool('retouch')} title="修复（Q）" aria-label="修复工具"><Bandage size={18} /><span>修复</span></button>
       <button className={tool === 'mask' ? 'active' : ''} onClick={() => onTool('mask')} title="局部蒙版" aria-label="局部蒙版工具"><CircleDashed size={19} /><span>蒙版</span></button>
     </div>}
     <div className="inspector-scroll">
       {!photo ? <div className="panel-empty">选择一张照片开始编辑</div> : <>
+        {tool === 'retouch' && !library && <RetouchPanel
+          settings={retouchBrush} onSettings={onRetouchBrush} source={retouchSource}
+          sampling={retouchSampling} onSamplingChange={onRetouchSampling}
+          strokes={edits.retouches} selectedId={retouchId} onSelect={onRetouchSelect}
+          onDelete={(id) => onEdit({ retouches: edits.retouches.filter(stroke => stroke.id !== id) }, '删除修复笔触')}
+          onClear={() => onEdit({ retouches: [] }, '清除所有修复')}
+        />}
         {tool === 'crop' && !library && <Panel title="裁剪与拉直">
           <p className="panel-note">在照片上拖动以框选区域，点击“完成裁剪”应用。</p>
           <label className="field">宽高比<select aria-label="裁剪宽高比" value={cropRatio} onChange={(event) => onCropRatio(Number(event.target.value))}><option value={0}>自由</option><option value={1}>1 × 1</option><option value={1.5}>3 × 2</option><option value={4 / 3}>4 × 3</option><option value={16 / 9}>16 × 9</option><option value={2 / 3}>2 × 3</option></select></label>
@@ -91,6 +110,8 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
             <div className="hsl-channels">{HSL_CHANNELS.map((channel, index) => <button key={channel} className={channel === hslChannel ? 'selected' : ''} style={{ background: CHANNEL_COLORS[index] }} aria-label={`${CHANNEL_NAMES[index]}色通道`} title={`${CHANNEL_NAMES[index]}色`} onClick={() => setHslChannel(channel)} />)}</div>
             {(['hue', 'saturation', 'luminance'] as const).map((key, index) => <Slider key={key} label={['分色色相', '分色饱和度', '分色明亮度'][index]} value={edits.hsl[hslChannel][key]} onChange={(value) => onEdit({ hsl: { ...edits.hsl, [hslChannel]: { ...edits.hsl[hslChannel], [key]: value } } }, '颜色混合器')} />)}
           </Panel>
+          <ColorGradingPanel value={edits.colorGrading} onChange={(colorGrading, label) => onEdit({ colorGrading }, label)} />
+          <TransformPanel value={edits.perspective} onChange={(perspective, label) => onEdit({ perspective }, label)} />
           <Panel title="细节与效果" defaultOpen={false}><Slider label="锐化" value={edits.sharpness} min={0} onChange={editNumber('sharpness', '锐化')} /><Slider label="裁剪后暗角" value={edits.vignette} onChange={editNumber('vignette', '暗角')} /><Slider label="颗粒" value={edits.grain} min={0} onChange={editNumber('grain', '颗粒')} /></Panel>
         </>}
         <Panel title="评级与标记" defaultOpen={library}>
