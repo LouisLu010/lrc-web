@@ -23,9 +23,10 @@
     <status>partial：基础筛选、普通收藏夹及 10 类字段的单层智能规则；仍缺嵌套条件、完整规则字段、集合层级、堆叠、批量元数据模板、人物识别和视频流程。</status>
     <evidence>src/lib/smart-collections.test.ts；e2e/smart-collections.spec.ts，动态评级成员、日期范围、损坏规则、刷新与 ZIP 恢复。</evidence>
   </spec-entry>
-  <spec-entry category="arch" keywords="versions,history,snapshots" date="2026-11-29" source="src/lib/photo-versions.ts:1">
-    <requirement>虚拟副本、命名快照、历史跳转、版本重命名及主版本切换。</requirement>
-    <status>partial：独立副本、快照保存/恢复/删除及历史；仍缺主版本切换、快照重命名及更多批量管理。</status>
+  <spec-entry category="arch" keywords="versions,history,snapshots" date="2026-11-29" source="src/lib/photo-versions.ts:1;src/components/PhotoVersionsPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/develop-module-options.html;https://jkost.com/blog/2024/08/working-with-snapshots-in-lightroom-classic-and-photoshop.html">
+    <requirement>虚拟副本、命名快照、快照重命名及用当前设置更新、共享快照、快照设置用作修改前比较、历史跳转、版本重命名及主版本切换。</requirement>
+    <status>partial：独立副本、快照保存/重命名/更新/恢复/删除及历史，面板按名称排序；快照维护保留当前编辑与撤销/重做，名称和参数随刷新及目录备份恢复。仍缺原图与虚拟副本共享快照、快照设置用作修改前比较、快照悬停导航预览、主版本切换、虚拟副本重命名及更多批量管理。</status>
+    <evidence>src/lib/photo-versions.test.ts；src/hooks/useCatalog.test.ts；src/components/PhotoVersionsPanel.test.tsx；e2e/snapshot-management.spec.ts，名称校验、当前参数深拷贝、相同 ID 副本隔离、目录写入门控、历史保留、刷新与 ZIP 往返、像素及触屏操作。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="library,quick-develop,relative,batch" date="2026-11-29" source="src/lib/quick-develop.ts:1;src/components/QuickDevelopPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/using-quick-develop-panel.html;https://jkost.com/blog/2024/07/using-the-quick-develop-panel-in-lightroom-classic.html">
     <requirement>图库快速修改的多图相对调整、大小步长、半步操作、预设、白平衡、处理方式、自动、重置及不同视图选择范围。</requirement>

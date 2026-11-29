@@ -15,3 +15,5 @@
 .photo-snapshot-row > button:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 10px 2px; text-align: left; }
 .photo-snapshot-row > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .photo-snapshot-row > button:first-child:hover { color: #e8cda4; }
+.photo-snapshot-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.snapshot-update-confirm { margin: 0; line-height: 1.7; overflow-wrap: anywhere; }

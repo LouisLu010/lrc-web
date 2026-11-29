@@ -225,6 +225,7 @@ export default function App() {
     <div className={`workspace ${sidebarHidden ? 'sidebar-hidden' : ''} ${inspectorHidden && !isPublication ? 'inspector-hidden' : ''}`}>
       <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={applyPreset} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
         onCreateCopy={createVirtualCopy} onCreateSnapshot={catalog.createSnapshot} onRestoreSnapshot={restoreSnapshot} onDeleteSnapshot={catalog.deleteSnapshot}
+        onRenameSnapshot={catalog.renameSnapshot} onUpdateSnapshot={catalog.updateSnapshot}
         presets={catalog.presets} canWrite={catalog.canWrite && !busy} onSavePreset={catalog.savePreset} onDeletePreset={catalog.removePreset} onImportPresets={catalog.importPresets}
         onCreateSmartCollection={() => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(null); setDialog('smart'); } }}
         onEditSmartCollection={album => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(album); setDialog('smart'); } }}

@@ -9,6 +9,7 @@ import * as catalog from '../lib/catalog';
 import * as imageEngine from '../lib/image-engine';
 import { exportPhotos } from '../lib/export';
 import { createLocalMask } from '../lib/local-masks';
+import { addPhotoSnapshot, createVirtualPhoto } from '../lib/photo-versions';
 import { MAX_PRESET_FILE_BYTES, parseUserPresets, PresetLibrarySizeError, serializeUserPresets } from '../lib/user-presets';
 import type { EditSettings, Photo, Preset } from '../types';
 
@@ -363,6 +364,231 @@ describe('catalog version actions', () => {
     expect(current.photos[0].edits.exposure).toBe(1);
     expect(current.activePhoto!.edits.exposure).toBe(2);
     await act(async () => { expect(current.createVirtualCopy('missing')).toBeNull(); expect(current.createSnapshot(' ')).toBe(false); });
+  });
+});
+
+describe('snapshot name and settings maintenance', () => {
+  async function mountVersions() {
+    const saved = addPhotoSnapshot(photo('original'), 'Saved', 10);
+    const original = catalog.applyPhotoEdits(saved, { exposure: 1 }, 'Initial', 30);
+    const copy = catalog.applyPhotoEdits(createVirtualPhoto(saved, [saved], 20), { exposure: 2 }, 'Initial', 30);
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original, copy], albums: [], presets: [], revision: 4 });
+    await mount();
+    return { originalId: original.id, copyId: copy.id, snapshotId: original.snapshots![0].id };
+  }
+
+  it('uses explicit photo and snapshot IDs, preserves current edits and persists only the targeted photo', async () => {
+    const { originalId, copyId, snapshotId } = await mountVersions();
+    await act(async () => { current.setSelectedId(copyId); });
+    const before = current.photos;
+    await act(async () => {
+      expect(current.renameSnapshot(originalId, snapshotId, '  Renamed  ')).toBe(true);
+      expect(current.updateSnapshot(originalId, snapshotId)).toBe(true);
+      await current.backupCatalog();
+    });
+    const updated = current.photos[0];
+    expect(current.selectedId).toBe(copyId); expect(current.photos[1]).toBe(before[1]);
+    expect(updated.snapshots![0]).toEqual({ ...before[0].snapshots![0], name: 'Renamed', settings: before[0].edits });
+    expect(updated.snapshots![0].settings).not.toBe(before[0].edits);
+    for (const key of ['edits', 'history', 'historyIndex', 'blob', 'previewBlob', 'metadata', 'url'] as const) expect(updated[key]).toBe(before[0][key]);
+    expect(current.photos[1].snapshots![0]).toMatchObject({ name: 'Saved', settings: { exposure: 0 } });
+    const saved = vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)![0];
+    expect(saved.upserts).toEqual([updated]); expect(saved.expectedRevision).toBe(4);
+    expect(current.saveState).toBe('saved');
+  });
+
+  it('accepts no-op requests without replacing photos, dirtying storage or changing redo', async () => {
+    const { originalId, snapshotId } = await mountVersions();
+    await act(async () => { current.updateSnapshot(originalId, snapshotId); await current.backupCatalog(); });
+    vi.mocked(storage.saveCatalogChanges).mockClear();
+    const before = current.photos;
+    await act(async () => {
+      expect(current.renameSnapshot(originalId, snapshotId, '  Saved  ')).toBe(true);
+      expect(current.updateSnapshot(originalId, snapshotId)).toBe(true);
+      await current.backupCatalog();
+    });
+    expect(current.photos).toBe(before); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid and duplicate names without modifying or saving the photo', async () => {
+    const original = addPhotoSnapshot(addPhotoSnapshot(photo('original'), 'Warm'), 'Cool');
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original], albums: [], presets: [] }); await mount();
+    const before = current.photos; const id = original.snapshots![0].id;
+    await act(async () => {
+      for (const name of ['', ' ', 'a'.repeat(101), ' COOL ']) expect(current.renameSnapshot(original.id, id, name)).toBe(false);
+      await current.backupCatalog();
+    });
+    expect(current.error).toContain('同名快照'); expect(current.photos).toBe(before);
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    await act(async () => { expect(current.renameSnapshot(original.id, id, 'warm')).toBe(true); });
+    expect(current.photos[0].snapshots![0].name).toBe('warm');
+  });
+
+  it('rejects missing photos and snapshots without redirecting to the active copy', async () => {
+    const { originalId, copyId, snapshotId } = await mountVersions();
+    await act(async () => { current.setSelectedId(copyId); });
+    const before = current.photos;
+    await act(async () => {
+      expect(current.renameSnapshot('missing', snapshotId, 'Wrong target')).toBe(false);
+      expect(current.updateSnapshot('missing', snapshotId)).toBe(false);
+      expect(current.renameSnapshot(originalId, 'missing', 'Wrong snapshot')).toBe(false);
+      expect(current.updateSnapshot(originalId, 'missing')).toBe(false);
+      await current.backupCatalog();
+    });
+    expect(current.photos).toBe(before); expect(current.error).toContain('已不存在');
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
+  it('permits maintenance at the snapshot limit', async () => {
+    const original = addPhotoSnapshot(photo(), 'Saved');
+    original.snapshots = Array.from({ length: 100 }, (_, index) => ({ ...original.snapshots![0], id: `snapshot-${index}`, name: `Name ${index}` }));
+    original.edits.exposure = 2;
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original], albums: [], presets: [] }); await mount();
+    await act(async () => {
+      expect(current.renameSnapshot(original.id, 'snapshot-99', 'Renamed')).toBe(true);
+      expect(current.updateSnapshot(original.id, 'snapshot-99')).toBe(true);
+    });
+    expect(current.activePhoto!.snapshots).toHaveLength(100);
+    expect(current.activePhoto!.snapshots![99]).toMatchObject({ name: 'Renamed', settings: { exposure: 2 } });
+  });
+
+  it('rejects a failed settings clone without partially modifying the snapshot', async () => {
+    const { originalId, snapshotId } = await mountVersions();
+    const before = current.photos;
+    vi.spyOn(globalThis, 'structuredClone').mockImplementationOnce(() => { throw new Error('Internal clone detail'); });
+    await act(async () => { expect(current.updateSnapshot(originalId, snapshotId)).toBe(false); });
+    expect(current.photos).toBe(before); expect(current.error).toBe('无法修改快照，请检查当前照片的调整后重试。');
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
+  it('keeps batch undo and redo intact while snapshot name and settings updates stay outside the timeline', async () => {
+    const { originalId, copyId, snapshotId } = await mountVersions();
+    await act(async () => {
+      current.editPhotos([originalId, copyId], () => ({ exposure: 3 }), 'Batch', { coalesceKey: false });
+      current.renameSnapshot(originalId, snapshotId, 'At three'); current.updateSnapshot(originalId, snapshotId);
+    });
+    expect(current.canUndo).toBe(true);
+    await act(async () => { current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2]); expect(current.canRedo).toBe(true);
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'At three', settings: { exposure: 3 } });
+    await act(async () => {
+      current.renameSnapshot(originalId, snapshotId, 'Before batch'); current.updateSnapshot(originalId, snapshotId);
+      current.setSelectedId(copyId); current.redo();
+    });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([3, 3]); expect(current.canUndo).toBe(true);
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Before batch', settings: { exposure: 1 } });
+    expect(current.photos.map(item => item.history.length)).toEqual([3, 3]);
+  });
+
+  it('allows maintenance during asynchronous auto adjustment and keeps both changes after the batch commits', async () => {
+    const { originalId, copyId, snapshotId } = await mountVersions();
+    const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => {
+      operation = current.runAsyncEdits([originalId, copyId], async target => target.id === originalId ? pending.promise : { exposure: 4 }, 'Auto');
+      expect(current.renameSnapshot(originalId, snapshotId, 'Before auto')).toBe(true);
+      expect(current.updateSnapshot(originalId, snapshotId)).toBe(true);
+    });
+    await act(async () => { pending.resolve({ exposure: 3 }); expect(await operation).toBe('applied'); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([3, 4]);
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Before auto', settings: { exposure: 1 } });
+    await act(async () => { current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2]);
+    expect(current.photos[0].snapshots![0].name).toBe('Before auto');
+  });
+
+  it('retains failed saves in memory and retries the latest name and settings before backup', async () => {
+    const { originalId, snapshotId } = await mountVersions();
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => {
+      expect(current.renameSnapshot(originalId, snapshotId, 'First change')).toBe(true);
+      expect(current.updateSnapshot(originalId, snapshotId)).toBe(true);
+      await expect(current.backupCatalog()).rejects.toThrow('pending');
+    });
+    expect(current.saveState).toBe('error');
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'First change', settings: { exposure: 1 } });
+    await act(async () => { current.renameSnapshot(originalId, snapshotId, 'Latest change'); await current.backupCatalog(); });
+    expect(current.saveState).toBe('saved');
+    const writes = vi.mocked(storage.saveCatalogChanges).mock.calls;
+    expect(writes).toHaveLength(2); expect(writes[1][0].expectedRevision).toBe(4);
+    expect(writes[1][0].upserts![0].snapshots![0]).toMatchObject({ name: 'Latest change', settings: { exposure: 1 } });
+  });
+
+  it('rejects maintenance before a catalog has loaded or after unmount', async () => {
+    vi.mocked(storage.loadCatalog).mockRejectedValueOnce(new Error('Cannot load'));
+    await mount();
+    await act(async () => {
+      expect(current.renameSnapshot('existing', 'snapshot', 'Name')).toBe(false);
+      expect(current.updateSnapshot('existing', 'snapshot')).toBe(false);
+    });
+    expect(current.error).toContain('尚未成功载入'); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    await act(async () => { root!.unmount(); root = undefined; });
+    expect(current.renameSnapshot('existing', 'snapshot', 'Name')).toBe(false);
+    expect(current.updateSnapshot('existing', 'snapshot')).toBe(false);
+  });
+
+  it('rejects further maintenance after a revision conflict without overwriting the conflict message', async () => {
+    const { originalId, snapshotId } = await mountVersions();
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Conflict'), { name: 'CatalogConflictError' }));
+    await act(async () => { current.renameSnapshot(originalId, snapshotId, 'Unsaved'); await expect(current.backupCatalog()).rejects.toThrow('pending'); });
+    const before = current.photos;
+    await act(async () => {
+      expect(current.renameSnapshot(originalId, snapshotId, 'Blocked')).toBe(false);
+      expect(current.updateSnapshot(originalId, snapshotId)).toBe(false);
+    });
+    expect(current.canWrite).toBe(false); expect(current.photos).toBe(before);
+    expect(current.error).toContain('另一个标签页'); expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+  });
+
+  it.each(['success', 'failure'] as const)('blocks old callbacks when restore parsing begins, then unlocks after %s', async outcome => {
+    const { originalId, snapshotId } = await mountVersions();
+    const rename = current.renameSnapshot; const update = current.updateSnapshot;
+    const reading = deferred<archive.CatalogArchive>();
+    vi.mocked(archive.readCatalogArchive).mockImplementationOnce(() => {
+      expect(rename(originalId, snapshotId, 'Blocked')).toBe(false);
+      expect(update(originalId, snapshotId)).toBe(false);
+      return reading.promise;
+    });
+    let operation!: ReturnType<typeof current.restoreCatalog>;
+    await act(async () => { operation = current.restoreCatalog(new Blob(['archive'])); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(current.busy).toBe(true); expect(current.photos[0].snapshots![0].name).toBe('Saved');
+    expect(current.error).toContain('请等待完成');
+    await act(async () => {
+      if (outcome === 'success') { reading.resolve({ photos: [], albums: [] }); await operation; }
+      else { const check = expect(operation).rejects.toThrow('Bad archive'); reading.reject(new Error('Bad archive')); await check; }
+    });
+    expect(current.busy).toBe(false);
+    await act(async () => { expect(rename(originalId, snapshotId, 'Allowed')).toBe(true); expect(update(originalId, snapshotId)).toBe(true); });
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Allowed', settings: { exposure: 1 } });
+  });
+
+  it('blocks maintenance throughout the restore write transaction', async () => {
+    const { originalId, snapshotId } = await mountVersions();
+    const writing = deferred<void>(); vi.mocked(storage.saveCatalogChanges).mockReturnValueOnce(writing.promise);
+    let operation!: ReturnType<typeof current.restoreCatalog>;
+    await act(async () => { operation = current.restoreCatalog(new Blob(['archive'])); await new Promise(resolve => setTimeout(resolve, 0)); });
+    const before = current.photos;
+    await act(async () => { expect(current.renameSnapshot(originalId, snapshotId, 'Blocked')).toBe(false); expect(current.updateSnapshot(originalId, snapshotId)).toBe(false); });
+    expect(current.photos).toBe(before); expect(current.canWrite).toBe(false); expect(current.error).toContain('正在恢复目录');
+    await act(async () => { writing.resolve(); await operation; });
+    expect(current.photos[0].snapshots![0].name).toBe('Saved');
+  });
+
+  it.each(['success', 'failure'] as const)('blocks old callbacks during an import and unlocks after %s', async outcome => {
+    const { originalId, snapshotId } = await mountVersions();
+    const rename = current.renameSnapshot; const update = current.updateSnapshot;
+    const decoding = deferred<Photo>();
+    vi.spyOn(catalog, 'importPhotoFile').mockImplementationOnce(() => {
+      expect(rename(originalId, snapshotId, 'Blocked')).toBe(false);
+      expect(update(originalId, snapshotId)).toBe(false);
+      return decoding.promise;
+    });
+    let operation!: Promise<void>;
+    await act(async () => { operation = current.importFiles([new File(['image'], 'new.png', { type: 'image/png' })]); await Promise.resolve(); });
+    expect(current.busy).toBe(true); expect(current.photos[0].snapshots![0].name).toBe('Saved');
+    await act(async () => { if (outcome === 'success') decoding.resolve(photo('imported')); else decoding.reject(new Error('Bad image')); await operation; });
+    expect(current.busy).toBe(false);
+    await act(async () => { expect(rename(originalId, snapshotId, 'Allowed')).toBe(true); expect(update(originalId, snapshotId)).toBe(true); });
+    expect(current.photos[0].snapshots![0]).toMatchObject({ name: 'Allowed', settings: { exposure: 1 } });
   });
 });
 

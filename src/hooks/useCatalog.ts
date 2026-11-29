@@ -4,7 +4,7 @@ import type { Album, EditSettings, Photo, PhotoRecord, Preset } from '../types';
 import { createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
-import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot } from '../lib/photo-versions';
+import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, updatePhotoSnapshot } from '../lib/photo-versions';
 import { applySessionEdit, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
 import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
@@ -34,7 +34,9 @@ export function useCatalog() {
   const [selectedId, setSelectedIdState] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [canWrite, setCanWrite] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
+  const busyRef = useRef(false);
+  const setBusy = useCallback((value: boolean) => { busyRef.current = value; setBusyState(value); }, []);
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [, refreshHistory] = useState(0);
@@ -372,7 +374,7 @@ export function useCatalog() {
     };
     importQueue.current = importQueue.current.then(importBatch, importBatch);
     return importQueue.current;
-  }, [ensureWritable, flushPending, setPhotos, setSelectedId]);
+  }, [ensureWritable, flushPending, setPhotos, setSelectedId, setBusy]);
 
   const removePhotos = useCallback(async (ids: string[]) => {
     if (!ensureWritable()) return false;
@@ -503,6 +505,25 @@ export function useCatalog() {
     return true;
   }, [ensureWritable, editPhotos]);
 
+  const changeSnapshot = useCallback((photoId: string, snapshotId: string, update: (photo: Photo) => Photo): boolean => {
+    if (!ensureWritable()) return false;
+    if (busyRef.current) { setError('正在导入照片或恢复目录，请等待完成后再修改快照。'); return false; }
+    const photo = photosRef.current.find(item => item.id === photoId);
+    if (!photo?.snapshots?.some(snapshot => snapshot.id === snapshotId)) { setError('目标照片或快照已不存在，请重新选择。'); return false; }
+    try {
+      const updated = update(photo);
+      if (updated !== photo) setPhotos(current => current.map(item => item.id === photoId ? updated : item));
+      return true;
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '';
+      setError(/already exists/.test(message) ? '已有同名快照，请使用其他名称。' : /snapshot name|100 characters/.test(message) ? '请输入 1 至 100 个字符的快照名称。' : '无法修改快照，请检查当前照片的调整后重试。');
+      return false;
+    }
+  }, [ensureWritable, setPhotos]);
+
+  const renameSnapshot = useCallback((photoId: string, snapshotId: string, name: string): boolean => changeSnapshot(photoId, snapshotId, photo => renamePhotoSnapshot(photo, snapshotId, name)), [changeSnapshot]);
+  const updateSnapshot = useCallback((photoId: string, snapshotId: string): boolean => changeSnapshot(photoId, snapshotId, photo => updatePhotoSnapshot(photo, snapshotId)), [changeSnapshot]);
+
   const deleteSnapshot = useCallback((id: string) => {
     const selected = selectedRef.current;
     setPhotos(current => current.map(photo => photo.id === selected ? removePhotoSnapshot(photo, id) : photo));
@@ -572,7 +593,7 @@ export function useCatalog() {
     const operation = importQueue.current.then(restore, restore);
     importQueue.current = operation.then(() => undefined, () => undefined);
     return operation;
-  }, [ensureWritable, flushPending, setSelectedId, setEditSession]);
+  }, [ensureWritable, flushPending, setSelectedId, setEditSession, setBusy]);
 
   const activePhoto = photos.find(photo => photo.id === selectedId) ?? null;
   const canUndo = canWrite && (editSession.current.undo.length > 0 || editSession.current.legacyHistory && !!activePhoto && activePhoto.historyIndex > 0);
@@ -583,7 +604,7 @@ export function useCatalog() {
     activePhoto,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, editPhotos, runAsyncEdits, undo, redo, canUndo, canRedo, restoreHistory, resetEdits,
-    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, deleteSnapshot,
+    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, deleteSnapshot,
     backupCatalog, restoreCatalog,
     saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,
   };

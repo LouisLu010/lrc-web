@@ -23,6 +23,8 @@ interface Props {
   onCreateSnapshot: (name: string) => boolean;
   onRestoreSnapshot: (id: string) => boolean;
   onDeleteSnapshot: (id: string) => void;
+  onRenameSnapshot: (photoId: string, snapshotId: string, name: string) => boolean;
+  onUpdateSnapshot: (photoId: string, snapshotId: string) => boolean;
   presets: Preset[];
   canWrite: boolean;
   onSavePreset: (preset: Preset) => boolean;
@@ -33,7 +35,7 @@ interface Props {
   onDeleteSmartCollection: (id: string) => void;
 }
 
-export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
+export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
   return <aside className="sidebar" aria-label="目录与预设">
     <div className="sidebar-scroll">
       <Panel title="导航器" action={<span className="navigator-fit">适合</span>}>
@@ -55,7 +57,7 @@ export function Sidebar({ photos, photo, albums, collection, onCollection, onAlb
         {PRESETS.map((preset, index) => <button className="preset-row" key={preset.id} onClick={() => onPreset(preset)} disabled={!photo}><span className={`preset-swatch swatch-${index}`} /><span>{preset.name}</span><ChevronRight size={12} /></button>)}
       </Panel>
       <UserPresetsPanel presets={presets} photo={photo} onApply={onPreset} onSave={onSavePreset} onDelete={onDeletePreset} onImport={onImportPresets} canWrite={canWrite} />
-      <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} />
+      <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} onRenameSnapshot={onRenameSnapshot} onUpdateSnapshot={onUpdateSnapshot} canWrite={canWrite} />
       <Panel title="历史记录" defaultOpen={false} action={<History size={13} className="muted" />}>
         {photo ? photo.history.map((entry, index) => <button key={entry.id} className={`history-row ${photo.historyIndex === index ? 'active' : ''} ${index > photo.historyIndex ? 'future' : ''}`} onClick={() => onHistory(index)}><span>{photo.historyIndex === index ? <Check size={12} /> : <span className="history-dot" />}</span><span>{entry.label}</span><small>{new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</small></button>).reverse() : <p className="panel-note">调整历史会显示在这里。</p>}
       </Panel>
