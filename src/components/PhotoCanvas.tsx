@@ -7,15 +7,17 @@ interface Props {
   edits?: EditSettings;
   before?: boolean;
   maxDimension?: number;
+  maskReferenceEdits?: EditSettings;
   className?: string;
   onRender?: (canvas: HTMLCanvasElement) => void;
 }
 
-export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edits, before = false, maxDimension = 1400, className = '', onRender }: Props) {
+export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edits, before = false, maxDimension = 1400, maskReferenceEdits, className = '', onRender }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState('');
   const [ready, setReady] = useState(false);
   const deferredEdits = useDeferredValue(edits);
+  const deferredMaskReference = useDeferredValue(maskReferenceEdits);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,7 +29,7 @@ export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edit
       frame = requestAnimationFrame(() => {
         if (cancelled || !canvasRef.current) return;
         try {
-          const rendered = renderPhoto(image, deferredEdits, { maxDimension, before });
+          const rendered = renderPhoto(image, deferredEdits, { maxDimension, before, maskReferenceEdits: deferredMaskReference });
           const canvas = canvasRef.current;
           canvas.width = rendered.width;
           canvas.height = rendered.height;
@@ -42,7 +44,7 @@ export const PhotoCanvas = memo(function PhotoCanvas({ photo, edits = photo.edit
       if (!cancelled) setError(cause instanceof Error ? cause.message : 'Image loading failed.');
     });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [photo.url, deferredEdits, before, maxDimension, onRender]);
+  }, [photo.url, deferredEdits, before, maxDimension, deferredMaskReference, onRender]);
 
   if (error) return <div className="image-error" role="alert">无法显示照片<br /><small>{error}</small></div>;
   return <canvas ref={canvasRef} className={`photo-canvas ${className}`} role="img" aria-label={`${photo.name}${before ? ' 原图' : ' 编辑预览'}`} data-ready={ready} />;

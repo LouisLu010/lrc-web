@@ -1,6 +1,7 @@
 import type { ColorGradingSettings } from './lib/color-grading';
 import type { PerspectiveSettings } from './lib/perspective';
 import type { RetouchStroke } from './lib/retouch';
+import type { MaskBrushSettings, MaskBrushStroke } from './lib/local-masks';
 
 export type Module = 'library' | 'develop' | 'book' | 'slideshow' | 'print' | 'web';
 export type ColorLabel = 'none' | 'red' | 'yellow' | 'green' | 'blue' | 'purple';
@@ -11,7 +12,7 @@ export interface CurvePoint { x: number; y: number }
 export interface Crop { x: number; y: number; width: number; height: number }
 export interface LocalMask {
   id: string;
-  type: 'radial' | 'linear';
+  type: 'radial' | 'linear' | 'brush' | 'luminance' | 'color';
   x: number;
   y: number;
   radius: number;
@@ -19,6 +20,15 @@ export interface LocalMask {
   temperature: number;
   saturation: number;
   inverted: boolean;
+  coordinateSpace?: 'output' | 'original';
+  radiusY?: number;
+  angle?: number;
+  feather?: number;
+  enabled?: boolean;
+  brush?: MaskBrushSettings;
+  strokes?: MaskBrushStroke[];
+  luminanceRange?: { min: number; max: number; smoothness: number };
+  colorRange?: { color: [number, number, number]; tolerance: number; smoothness: number };
 }
 export interface EditSettings {
   exposure: number;
@@ -54,6 +64,12 @@ export interface EditHistoryEntry {
   timestamp: number;
   settings: EditSettings;
 }
+export interface PhotoSnapshot {
+  id: string;
+  name: string;
+  createdAt: number;
+  settings: EditSettings;
+}
 export interface PhotoMetadata {
   camera?: string;
   lens?: string;
@@ -65,8 +81,11 @@ export interface PhotoMetadata {
 }
 export interface PhotoRecord {
   id: string;
+  contentId?: string;
   name: string;
   blob: Blob | null;
+  previewBlob?: Blob;
+  raw?: { decoder: string; sensorWidth: number; sensorHeight: number; outputBitDepth: 8; colorSpace: 'srgb' };
   source: string;
   thumbnail: string;
   width: number;
@@ -83,6 +102,9 @@ export interface PhotoRecord {
   edits: EditSettings;
   history: EditHistoryEntry[];
   historyIndex: number;
+  virtualCopyOf?: string;
+  copyName?: string;
+  snapshots?: PhotoSnapshot[];
 }
 export interface Photo extends PhotoRecord { url: string }
 export interface Album { id: string; name: string; createdAt: number }

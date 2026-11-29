@@ -1,0 +1,17 @@
+.catalog-management-intro { display: flex; align-items: center; gap: 14px; }
+.catalog-management-intro h3 { margin: 0 0 6px; font-size: 17px; font-weight: 500; }
+.catalog-management-intro p { margin: 0; color: var(--text-muted, #999); }
+.catalog-management > p { line-height: 1.7; }
+.catalog-management-card { padding: 16px; border: 1px solid #3b3b3f; border-radius: 5px; margin-top: 14px; }
+.catalog-management-card h4 { margin: 0 0 8px; font-weight: 500; }
+.catalog-management-card p { color: #a9a9ae; font-size: 12px; line-height: 1.6; margin: 0 0 14px; }
+.catalog-management-card input[type="file"] { display: none; }
+.catalog-success { color: #a1cba7; line-height: 1.6; }
+.photo-versions > .button, .photo-versions form > .button { width: 100%; justify-content: center; }
+.photo-versions form { margin-top: 12px; }
+.photo-versions .field { margin-bottom: 10px; }
+.photo-snapshot-list { margin-top: 12px; }
+.photo-snapshot-row { display: flex; gap: 4px; align-items: center; border-top: 1px solid #333337; }
+.photo-snapshot-row > button:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 10px 2px; text-align: left; }
+.photo-snapshot-row > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.photo-snapshot-row > button:first-child:hover { color: #e8cda4; }

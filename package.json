@@ -12,6 +12,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@colorhythm/libraw-wasm": "1.1.1",
     "exifr": "^7.1.3",
     "jszip": "^3.10.1",
     "lucide-react": "^0.468.0",

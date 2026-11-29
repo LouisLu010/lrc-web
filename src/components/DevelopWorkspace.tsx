@@ -5,8 +5,10 @@ import type { EditTool } from './Inspector';
 import { PhotoCanvas } from './PhotoCanvas';
 import { Rating } from './Controls';
 import { RetouchOverlay } from './RetouchOverlay';
+import { MaskOverlay } from './MaskOverlay';
 import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
 import { defaultPerspective } from '../lib/perspective';
+import { photoDisplayName } from '../lib/library';
 
 interface Props {
   photo: Photo | null;
@@ -37,20 +39,24 @@ export function DevelopWorkspace({ photo, compare, onCompare, tool, cropRatio, c
   const [zoom, setZoom] = useState(1);
   const [crop, setCrop] = useState<Crop | null>(null);
   const [aspect, setAspect] = useState(1.5);
+  const [showMaskOverlay, setShowMaskOverlay] = useState(true);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
   const stageRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const cropMode = tool === 'crop';
   const retouchMode = tool === 'retouch';
+  const maskMode = tool === 'mask';
+  const activeMask = photo?.edits.masks.find(mask => mask.id === maskId);
+  const originalMaskMode = maskMode && activeMask?.coordinateSpace === 'original';
   const previewEdits = useMemo(() => photo ? (retouchMode ? {
     ...photo.edits, crop: null, rotation: 0, straighten: 0, flipHorizontal: false, perspective: defaultPerspective(), masks: [],
-  } : cropMode ? { ...photo.edits, crop: null } : photo.edits) : undefined, [photo?.edits, cropMode, retouchMode]);
+  } : originalMaskMode ? { ...photo.edits, crop: null, rotation: 0, straighten: 0, flipHorizontal: false, perspective: defaultPerspective() } : cropMode ? { ...photo.edits, crop: null } : photo.edits) : undefined, [photo?.edits, cropMode, retouchMode, originalMaskMode]);
 
   useEffect(() => { setCrop(null); setZoom(1); }, [photo?.id, tool]);
   useEffect(() => { setCrop(null); }, [cropResetVersion, photo?.edits.rotation, photo?.edits.straighten, photo?.edits.flipHorizontal, photo?.edits.perspective, photo?.historyIndex]);
   useEffect(() => { if (!stageRef.current) return; const observer = new ResizeObserver(([entry]) => setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height })); observer.observe(stageRef.current); return () => observer.disconnect(); }, []);
-  useEffect(() => { if (photo) setAspect(retouchMode ? photo.width / photo.height : (photo.edits.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) * (photo.edits.crop && !cropMode ? photo.edits.crop.width / photo.edits.crop.height : 1)); }, [photo?.id, photo?.width, photo?.height, photo?.edits.rotation, photo?.edits.crop, cropMode, retouchMode]);
+  useEffect(() => { if (photo) setAspect(retouchMode || originalMaskMode ? photo.width / photo.height : (photo.edits.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) * (photo.edits.crop && !cropMode ? photo.edits.crop.width / photo.edits.crop.height : 1)); }, [photo?.id, photo?.width, photo?.height, photo?.edits.rotation, photo?.edits.crop, cropMode, retouchMode, originalMaskMode]);
 
   const getPoint = (event: PointerEvent<HTMLDivElement>) => { const rect = event.currentTarget.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) }; };
   const moveCrop = (event: PointerEvent<HTMLDivElement>) => {
@@ -68,7 +74,6 @@ export function DevelopWorkspace({ photo, compare, onCompare, tool, cropRatio, c
   };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!photo) return;
-    if (tool === 'mask' && maskId) { const point = getPoint(event); onEdit({ masks: photo.edits.masks.map(mask => mask.id === maskId ? { ...mask, ...point } : mask) }, '移动蒙版'); return; }
     if (!cropMode) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -79,16 +84,15 @@ export function DevelopWorkspace({ photo, compare, onCompare, tool, cropRatio, c
   const availableWidth = Math.max(120, stageSize.width - 40);
   const availableHeight = Math.max(100, stageSize.height - 68);
   const renderedWidth = Math.min(availableWidth, availableHeight * aspect);
-  const activeMask = photo?.edits.masks.find(mask => mask.id === maskId);
   const displayCrop = crop ?? (cropMode ? photo?.edits.crop : null);
 
   return <main className="develop-workspace">
-    <div className="workspace-heading"><div className="breadcrumb"><span>修改照片</span><span>/</span><strong>{photo?.name ?? '选择照片'}</strong></div><div className="heading-tools"><span className="save-hint">非破坏性编辑</span><button className="icon-button" aria-label="全屏工作区" title="全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void stageRef.current?.requestFullscreen(); }}><Maximize2 size={14} /></button></div></div>
-    <div className={`photo-stage ${compare && !cropMode && !retouchMode ? 'compare-stage' : ''} ${cropMode ? 'crop-mode' : ''}`} ref={stageRef}>
+    <div className="workspace-heading"><div className="breadcrumb"><span>修改照片</span><span>/</span><strong>{photo ? photoDisplayName(photo) : '选择照片'}</strong></div><div className="heading-tools"><span className="save-hint">非破坏性编辑</span><button className="icon-button" aria-label="全屏工作区" title="全屏" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void stageRef.current?.requestFullscreen(); }}><Maximize2 size={14} /></button></div></div>
+    <div className={`photo-stage ${compare && !cropMode && !retouchMode && !maskMode ? 'compare-stage' : ''} ${cropMode ? 'crop-mode' : ''}`} ref={stageRef}>
       {photo ? <>
-        <div className="image-info"><span>{photo.name}</span><small>{photo.width} × {photo.height} · {photo.mime.split('/')[1]?.toUpperCase() ?? 'IMAGE'}</small></div>
-        {compare && !cropMode && !retouchMode ? <div className="comparison"><div><span className="comparison-label">修改前</span><PhotoCanvas photo={photo} before maxDimension={1000} /></div><div><span className="comparison-label">修改后</span><PhotoCanvas photo={photo} maxDimension={1000} onRender={onRender} /></div></div> : <div className="image-positioner" style={{ width: renderedWidth * zoom, aspectRatio: aspect }} ref={imageRef} onPointerDown={onPointerDown} onPointerMove={moveCrop} onPointerUp={() => { dragStart.current = null; }} onPointerCancel={() => { dragStart.current = null; }}>
-          <PhotoCanvas photo={photo} edits={previewEdits} onRender={onRender} />
+        <div className="image-info"><span>{photoDisplayName(photo)}</span><small>{photo.width} × {photo.height} · {photo.mime.split('/')[1]?.toUpperCase() ?? 'IMAGE'}</small></div>
+        {compare && !cropMode && !retouchMode && !maskMode ? <div className="comparison"><div><span className="comparison-label">修改前</span><PhotoCanvas photo={photo} before maxDimension={1000} /></div><div><span className="comparison-label">修改后</span><PhotoCanvas photo={photo} maxDimension={1000} onRender={onRender} /></div></div> : <div className="image-positioner" style={{ width: renderedWidth * zoom, aspectRatio: aspect }} ref={imageRef} onPointerDown={onPointerDown} onPointerMove={moveCrop} onPointerUp={() => { dragStart.current = null; }} onPointerCancel={() => { dragStart.current = null; }}>
+          <PhotoCanvas photo={photo} edits={previewEdits} maskReferenceEdits={originalMaskMode ? photo.edits : undefined} onRender={onRender} />
           {retouchMode && <RetouchOverlay key={photo.id} imageWidth={photo.width} imageHeight={photo.height}
             settings={retouchBrush} source={retouchSource} sampling={retouchSampling}
             strokes={photo.edits.retouches} selectedId={retouchId} onSource={onRetouchSource}
@@ -96,14 +100,14 @@ export function DevelopWorkspace({ photo, compare, onCompare, tool, cropRatio, c
             onAdd={(stroke) => { onEdit({ retouches: [...photo.edits.retouches, stroke] }, `修复笔触 ${photo.edits.retouches.length + 1}`); onRetouchSelect(stroke.id); }}
           />}
           {cropMode && <div className="crop-outline" style={displayCrop ? { left: `${displayCrop.x * 100}%`, top: `${displayCrop.y * 100}%`, width: `${displayCrop.width * 100}%`, height: `${displayCrop.height * 100}%` } : { inset: 0 }}><i /><i /><i /><i /><span className="crop-corner tl" /><span className="crop-corner tr" /><span className="crop-corner bl" /><span className="crop-corner br" /></div>}
-          {tool === 'mask' && activeMask && <div className={`mask-overlay ${activeMask.type}`} style={{ left: `${activeMask.x * 100}%`, top: `${activeMask.y * 100}%`, width: `${activeMask.radius * 200}%`, height: `${activeMask.radius * 200}%` }}><span /></div>}
+          {maskMode && activeMask && <MaskOverlay key={`${photo.id}:${activeMask.id}:${photo.historyIndex}`} mask={activeMask} imageWidth={originalMaskMode ? photo.width : aspect * 1000} imageHeight={originalMaskMode ? photo.height : 1000} sourceUrl={photo.url} showOverlay={showMaskOverlay} onChange={(patch, label) => onEdit({ masks: photo.edits.masks.map(mask => mask.id === activeMask.id ? { ...mask, ...patch } : mask) }, label)} />}
         </div>}
-        <div className="stage-caption">{cropMode ? '拖动照片框选裁剪区域' : retouchMode ? '原图坐标修复 · 完成后恢复裁剪、变换与局部蒙版' : tool === 'mask' ? '局部蒙版 · 点击照片定位' : ''}</div>
+        <div className="stage-caption">{cropMode ? '拖动照片框选裁剪区域' : retouchMode ? '原图坐标修复 · 完成后恢复裁剪、变换与局部蒙版' : maskMode ? originalMaskMode ? '原图坐标蒙版 · 完成后恢复裁剪与变换' : '局部蒙版' : ''}</div>
       </> : <div className="empty-workspace"><ImageIcon size={44} strokeWidth={1} /><h2>你的下一张好照片，从这里开始。</h2><p>导入照片，开始整理与调整。</p><button className="button primary" onClick={onImport}>导入照片</button><small>支持 JPEG、PNG、WebP</small></div>}
     </div>
     <div className="image-toolbar"><div className="toolbar-group"><button className="icon-button" title="网格视图（G）" aria-label="网格视图" onClick={onGrid}><Grid2X2 size={16} /></button><button className={`icon-button ${!compare ? 'active' : ''}`} title="单张视图" aria-label="单张视图" onClick={() => { if (compare) onCompare(); }}><ImageIcon size={16} /></button><button className={`icon-button ${compare ? 'active' : ''}`} title="修改前后对比（Y）" aria-label="修改前后对比" onClick={onCompare} disabled={!photo}><Columns2 size={17} /></button><span className="toolbar-separator" /><button className="icon-button" title="撤销" aria-label="撤销" onClick={onUndo} disabled={!photo || photo.historyIndex <= 0}><RotateCcw size={15} /></button><button className="icon-button" title="重做" aria-label="重做" onClick={onRedo} disabled={!photo || photo.historyIndex >= photo.history.length - 1}><RotateCw size={15} /></button></div>
       {photo && <div className="toolbar-group toolbar-rating"><button className={`icon-button ${photo.flag === 'picked' ? 'active' : ''}`} title="标记留用" aria-label="标记留用" onClick={() => onMetadata({ flag: photo.flag === 'picked' ? 'none' : 'picked' })}><Flag size={14} fill={photo.flag === 'picked' ? 'currentColor' : 'none'} /></button><Rating value={photo.rating} onChange={(rating) => onMetadata({ rating })} /></div>}
-      {cropMode ? <button className="button primary compact" onClick={applyCrop}><CropIcon size={13} />完成裁剪</button> : retouchMode ? <button className="button primary compact" onClick={onToolDone}>完成修复</button> : <div className="toolbar-group zoom-controls"><button className="icon-button" title="缩小" onClick={() => setZoom(Math.max(1, zoom - 0.5))}><Minus size={12} /></button><button onClick={() => setZoom(1)}>{zoom === 1 ? '适合' : `${Math.round(zoom * 100)}%`}</button><button className="icon-button" title="放大" onClick={() => setZoom(Math.min(4, zoom + 0.5))}><Plus size={12} /></button></div>}
+      {cropMode ? <button className="button primary compact" onClick={applyCrop}><CropIcon size={13} />完成裁剪</button> : retouchMode ? <button className="button primary compact" onClick={onToolDone}>完成修复</button> : maskMode ? <div className="toolbar-group"><label className="local-mask-overlay-options"><input type="checkbox" checked={showMaskOverlay} onChange={event => setShowMaskOverlay(event.target.checked)} />显示叠加</label><button className="button primary compact" onClick={onToolDone}>完成蒙版</button></div> : <div className="toolbar-group zoom-controls"><button className="icon-button" title="缩小" onClick={() => setZoom(Math.max(1, zoom - 0.5))}><Minus size={12} /></button><button onClick={() => setZoom(1)}>{zoom === 1 ? '适合' : `${Math.round(zoom * 100)}%`}</button><button className="icon-button" title="放大" onClick={() => setZoom(Math.min(4, zoom + 0.5))}><Plus size={12} /></button></div>}
     </div>
   </main>;
 }

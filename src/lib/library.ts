@@ -38,3 +38,7 @@ export function formatBytes(bytes: number): string {
 export function isEdited(photo: Photo): boolean {
   return photo.historyIndex > 0;
 }
+
+export function photoDisplayName(photo: Pick<Photo, 'name' | 'copyName'>): string {
+  return photo.copyName ? `${photo.name} · ${photo.copyName}` : photo.name;
+}

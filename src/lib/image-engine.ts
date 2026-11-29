@@ -2,6 +2,7 @@ import type { CurvePoint, EditSettings, ExportOptions, HistogramData, HslChannel
 import { applyColorGrading, createColorGradingLookup } from './color-grading';
 import { hasPerspective, warpPerspective } from './perspective';
 import { applyRetouches } from './retouch';
+import { createMaskSampler, createOriginalMaskMapping, createOutputMaskMapping, type MaskGeometry } from './local-masks';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -161,7 +162,7 @@ function softenLuminance(data: Uint8ClampedArray, width: number, height: number,
 }
 
 /** 输入与输出均为未预乘的 RGBA；永不修改原始数组。 */
-export function processPixels(data: Uint8ClampedArray, width: number, height: number, edits: EditSettings): Uint8ClampedArray {
+export function processPixels(data: Uint8ClampedArray, width: number, height: number, edits: EditSettings, maskGeometry?: MaskGeometry): Uint8ClampedArray {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 0 || height < 0 || data.length !== width * height * 4) {
     throw new Error('Pixel dimensions do not match the RGBA buffer.');
   }
@@ -171,7 +172,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
     edits.temperature, edits.tint, edits.vibrance, edits.saturation, edits.clarity, edits.dehaze, edits.sharpness, edits.vignette, edits.grain];
   const curveIsNeutral = !edits.curve.length || (edits.curve[0].x === 0 && edits.curve.at(-1)!.x === 1 && edits.curve.every((point) => point.x === point.y));
   const hslIsNeutral = channelCenters.every(([key]) => !edits.hsl[key] || (!edits.hsl[key].hue && !edits.hsl[key].saturation && !edits.hsl[key].luminance));
-  const masksAreNeutral = edits.masks.every((mask) => !mask.exposure && !mask.temperature && !mask.saturation);
+  const masksAreNeutral = edits.masks.every((mask) => mask.enabled === false || (!mask.exposure && !mask.temperature && !mask.saturation));
   const grading = createColorGradingLookup(edits.colorGrading);
   const graded: [number, number, number] = [0, 0, 0];
   if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && hslIsNeutral && masksAreNeutral && !grading) {
@@ -201,7 +202,17 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const blurred = clarity ? softenLuminance(data, width, height, Math.max(1, Math.round(Math.min(width, height) / 80))) : null;
   const curves = curveIsNeutral ? null : curveLookup(edits.curve);
   const colorTable = hslLookup(edits);
-  const masks = edits.masks.filter((mask) => mask.exposure || mask.temperature || mask.saturation);
+  const reference = maskGeometry?.referenceEdits;
+  const referenceSwapped = reference ? Math.round(finite(reference.rotation) / 90) % 2 !== 0 : false;
+  const legacyWidth = reference ? (referenceSwapped ? height : width) * (reference.crop?.width ?? 1) : width;
+  const legacyHeight = reference ? (referenceSwapped ? width : height) * (reference.crop?.height ?? 1) : height;
+  const masks = edits.masks.filter((mask) => mask.enabled !== false && (mask.exposure || mask.temperature || mask.saturation)).map(mask => ({
+    mask, sample: createMaskSampler(mask, mask.coordinateSpace === 'original' && maskGeometry ? maskGeometry.workingWidth ?? maskGeometry.sourceWidth : legacyWidth, mask.coordinateSpace === 'original' && maskGeometry ? maskGeometry.workingHeight ?? maskGeometry.sourceHeight : legacyHeight),
+  }));
+  const mapOriginal = maskGeometry && (reference || masks.some(({ mask }) => mask.coordinateSpace === 'original')) ? createOriginalMaskMapping(maskGeometry) : null;
+  const mapLegacy = maskGeometry && reference ? createOutputMaskMapping({ ...maskGeometry, edits: reference }) : null;
+  const originalPoint = [0, 0];
+  const legacyPoint = [0, 0];
 
   for (let pixel = 0, i = 0; i < data.length; pixel++, i += 4) {
     output[i + 3] = data[i + 3];
@@ -241,16 +252,11 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
     b = lum + (b - lum) * amount;
     const nx = vignette || masks.length ? (pixel % width + 0.5) / width : 0;
     const ny = vignette || masks.length ? (Math.floor(pixel / width) + 0.5) / height : 0;
-    for (const mask of masks) {
-      const radius = clamp(finite(mask.radius, 0.35), 0.01, 2);
-      let weight: number;
-      if (mask.type === 'linear') weight = 1 - clamp((ny - finite(mask.y, 0.5)) / (radius * 2) + 0.5);
-      else {
-        const distance = Math.hypot(nx - finite(mask.x, 0.5), ny - finite(mask.y, 0.5)) / radius;
-        const t = clamp(1 - distance);
-        weight = t * t * (3 - 2 * t);
-      }
-      if (mask.inverted) weight = 1 - weight;
+    if (mapOriginal) mapOriginal(nx, ny, originalPoint);
+    if (mapLegacy) mapLegacy(originalPoint[0], originalPoint[1], legacyPoint);
+    for (const { mask, sample } of masks) {
+      const original = mask.coordinateSpace === 'original' && mapOriginal;
+      const weight = sample(original ? originalPoint[0] : mapLegacy ? legacyPoint[0] : nx, original ? originalPoint[1] : mapLegacy ? legacyPoint[1] : ny, data[i], data[i + 1], data[i + 2]);
       if (weight <= 0) continue;
       const localExposure = 2 ** (clamp(finite(mask.exposure), -5, 5) * weight / 2.2);
       const warmth = control(mask.temperature) * weight * 0.12;
@@ -316,7 +322,7 @@ function canvasContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 /** 修复使用原图坐标；旋转、拉直与透视之后裁剪。before 保留几何操作。 */
-export function renderPhoto(image: CanvasImageSource, edits: EditSettings, options: { maxDimension?: number; before?: boolean } = {}): HTMLCanvasElement {
+export function renderPhoto(image: CanvasImageSource, edits: EditSettings, options: { maxDimension?: number; before?: boolean; maskReferenceEdits?: EditSettings } = {}): HTMLCanvasElement {
   const source = image as unknown as { naturalWidth?: number; naturalHeight?: number; videoWidth?: number; videoHeight?: number; width?: number; height?: number };
   const sourceWidth = source.naturalWidth ?? source.videoWidth ?? source.width ?? 0;
   const sourceHeight = source.naturalHeight ?? source.videoHeight ?? source.height ?? 0;
@@ -399,7 +405,7 @@ export function renderPhoto(image: CanvasImageSource, edits: EditSettings, optio
   if (retouchCanvas) { retouchCanvas.width = 0; retouchCanvas.height = 0; }
   if (!options.before) {
     const pixels = context.getImageData(0, 0, width, height);
-    pixels.data.set(processPixels(pixels.data, width, height, edits));
+    pixels.data.set(processPixels(pixels.data, width, height, edits, { sourceWidth, sourceHeight, workingWidth: Math.max(1, Math.floor(sourceWidth * workScale)), workingHeight: Math.max(1, Math.floor(sourceHeight * workScale)), edits, referenceEdits: options.maskReferenceEdits }));
     context.putImageData(pixels, 0, 0);
   }
   return canvas;

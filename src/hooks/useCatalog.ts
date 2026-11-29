@@ -4,13 +4,18 @@ import type { Album, EditSettings, Photo, PhotoRecord } from '../types';
 import { applyPhotoEdits, createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
+import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, restorePhotoSnapshot } from '../lib/photo-versions';
+import type { CatalogRestoreResult } from '../lib/catalog-archive';
 
 type SaveState = 'saved' | 'saving' | 'error';
 const SAVE_ERROR_MESSAGE = '本地保存失败，可能是浏览器存储空间不足。当前会话中的修改仍保留，请及时导出照片。';
 
 function friendlyImportError(name: string, error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  if (/RAW, TIFF and HEIC/.test(message)) return `${name}：暂不支持 RAW、TIFF 或 HEIC，请先转为 JPEG、PNG 或 WebP。`;
+  if (/TIFF and HEIC/.test(message)) return `${name}：暂不支持 TIFF 或 HEIC，请先转换格式。`;
+  if (/64 megapixel|16384 pixel/.test(message)) return `${name}：RAW 超过 6400 万像素或单边 16384 像素限制。`;
+  if (/timed out/.test(message)) return `${name}：RAW 解码超时，请尝试较小文件。`;
+  if (/RAW decoding|RAW decoder|RAW preview|RAW image/.test(message)) return `${name}：RAW 解码失败，相机或压缩方式可能不受支持，或浏览器内存不足，请尝试转换为 DNG 或 JPEG。`;
   if (/150 MB/.test(message)) return `${name}：文件超过 150 MB。`;
   if (/empty/.test(message)) return `${name}：文件为空。`;
   if (/secure browser/.test(message)) return `${name}：请使用 localhost 或 HTTPS 访问后导入。`;
@@ -39,9 +44,11 @@ export function useCatalog() {
   const activeWrite = useRef<Promise<boolean> | null>(null);
   const importQueue = useRef<Promise<void>>(Promise.resolve());
   const flushRef = useRef<() => Promise<boolean>>(async () => true);
+  const archiveWriting = useRef(false);
 
   const ensureWritable = useCallback(() => {
     if (!mounted.current) return false;
+    if (archiveWriting.current) { setError('正在恢复目录，请等待完成后继续编辑。'); return false; }
     if (catalogLoaded.current) return true;
     setError('本地照片目录尚未成功载入，暂时无法修改。请等待载入完成或刷新后重试。');
     return false;
@@ -213,7 +220,7 @@ export function useCatalog() {
       if (mounted.current) { setBusy(true); setError(null); }
       const failures: string[] = [];
       const imported: Photo[] = [];
-      const existing = new Set(photosRef.current.map((photo) => photo.id));
+      const existing = new Set(photosRef.current.map((photo) => photo.contentId ?? photo.id));
       let duplicateCount = 0;
       let gifCount = 0;
       try {
@@ -222,8 +229,9 @@ export function useCatalog() {
           try {
             const photo = await importPhotoFile(file);
             if (cancelled()) { releasePhoto(photo); imported.forEach(releasePhoto); return; }
-            if (existing.has(photo.id)) { releasePhoto(photo); duplicateCount++; continue; }
-            existing.add(photo.id);
+            const contentId = photo.contentId ?? photo.id;
+            if (existing.has(contentId)) { releasePhoto(photo); duplicateCount++; continue; }
+            existing.add(contentId);
             imported.push(photo);
             if (photo.mime === 'image/gif') gifCount++;
           } catch (cause) { failures.push(friendlyImportError(file.name, cause)); }
@@ -280,11 +288,104 @@ export function useCatalog() {
     setPhotos((current) => current.map((photo) => included.has(photo.id) && !photo.albumIds.includes(albumId) ? { ...photo, albumIds: [...photo.albumIds, albumId] } : photo));
   }, [setPhotos]);
 
+  const createVirtualCopy = useCallback((id = selectedRef.current): string | null => {
+    if (!ensureWritable()) return null;
+    const original = photosRef.current.find(photo => photo.id === id);
+    if (!original) return null;
+    const copy = createVirtualPhoto(original, photosRef.current);
+    setPhotos(current => {
+      const index = current.findIndex(photo => photo.id === original.id);
+      return [...current.slice(0, index + 1), copy, ...current.slice(index + 1)];
+    });
+    setSelectedId(copy.id);
+    return copy.id;
+  }, [ensureWritable, setPhotos, setSelectedId]);
+
+  const createSnapshot = useCallback((name: string): boolean => {
+    if (!ensureWritable()) return false;
+    const photo = photosRef.current.find(item => item.id === selectedRef.current);
+    if (!photo) return false;
+    try {
+      const updated = addPhotoSnapshot(photo, name);
+      setPhotos(current => current.map(item => item.id === photo.id ? updated : item));
+      return true;
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : '';
+      setError(/already exists/.test(message) ? '已有同名快照，请使用其他名称。' : /100 snapshots/.test(message) ? '每张照片最多保存 100 个快照。' : '请输入 1 至 100 个字符的快照名称。');
+      return false;
+    }
+  }, [ensureWritable, setPhotos]);
+
+  const restoreSnapshot = useCallback((id: string): boolean => {
+    if (!ensureWritable()) return false;
+    const photo = photosRef.current.find(item => item.id === selectedRef.current);
+    if (!photo?.snapshots?.some(snapshot => snapshot.id === id)) return false;
+    setPhotos(current => current.map(item => item.id === photo.id ? restorePhotoSnapshot(item, id) : item));
+    return true;
+  }, [ensureWritable, setPhotos]);
+
+  const deleteSnapshot = useCallback((id: string) => {
+    const selected = selectedRef.current;
+    setPhotos(current => current.map(photo => photo.id === selected ? removePhotoSnapshot(photo, id) : photo));
+  }, [setPhotos]);
+
+  const backupCatalog = useCallback(async (): Promise<Blob> => {
+    await importQueue.current;
+    if (!ensureWritable()) throw new Error('The catalog is not ready for backup.');
+    if (!await flushPending()) throw new Error('Save the pending catalog changes before backing up.');
+    const { createCatalogArchive } = await import('../lib/catalog-archive');
+    return createCatalogArchive(photosRef.current, albumsRef.current);
+  }, [ensureWritable, flushPending]);
+
+  const restoreCatalog = useCallback((file: Blob): Promise<CatalogRestoreResult> => {
+    const startedInLifecycle = lifecycle.current;
+    const cancelled = () => !mounted.current || lifecycle.current !== startedInLifecycle;
+    const restore = async (): Promise<CatalogRestoreResult> => {
+      if (cancelled() || !ensureWritable()) throw new Error('The catalog is not ready for restore.');
+      setBusy(true);
+      const hydrated: Photo[] = [];
+      try {
+        const { readCatalogArchive, prepareArchiveMerge } = await import('../lib/catalog-archive');
+        const imported = prepareArchiveMerge(await readCatalogArchive(file));
+        if (cancelled()) throw new Error('Catalog restore was cancelled.');
+        if (!await flushPending()) throw new Error('Existing catalog changes could not be saved. Restore was cancelled.');
+        if (cancelled()) throw new Error('Catalog restore was cancelled.');
+        for (const record of imported.photos) hydrated.push(hydratePhoto(record));
+        // 校验和解码完成后才开始单个写事务；失败时从不发布半成品到会话。
+        archiveWriting.current = true;
+        setCanWrite(false);
+        setSaveState('saving');
+        const nextAlbums = [...albumsRef.current, ...imported.albums];
+        await saveCatalogChanges({ upserts: imported.photos, albums: nextAlbums });
+        if (cancelled()) { hydrated.forEach(releasePhoto); return { photos: imported.photos.length, albums: imported.albums.length }; }
+        photosRef.current = [...photosRef.current, ...hydrated];
+        albumsRef.current = nextAlbums;
+        setPhotosState(photosRef.current);
+        setAlbumsState(nextAlbums);
+        if (hydrated.length) setSelectedId(hydrated[0].id);
+        setSaveState('saved');
+        setError(null);
+        return { photos: imported.photos.length, albums: imported.albums.length };
+      } catch (cause) {
+        hydrated.forEach(releasePhoto);
+        if (mounted.current && archiveWriting.current) setSaveState('saved');
+        throw cause;
+      } finally {
+        archiveWriting.current = false;
+        if (mounted.current) { setCanWrite(catalogLoaded.current); setBusy(false); }
+      }
+    };
+    const operation = importQueue.current.then(restore, restore);
+    importQueue.current = operation.then(() => undefined, () => undefined);
+    return operation;
+  }, [ensureWritable, flushPending, setSelectedId]);
+
   return {
     photos, setPhotos, albums, setAlbums, selectedId, setSelectedId,
     activePhoto: photos.find((photo) => photo.id === selectedId) ?? null,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, undo, redo, restoreHistory, resetEdits,
-    removePhotos, createAlbum, addToAlbum,
+    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, deleteSnapshot,
+    backupCatalog, restoreCatalog,
   };
 }

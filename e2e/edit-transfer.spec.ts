@@ -1,0 +1,54 @@
+import { expect, test } from '@playwright/test';
+
+test('copy and sync only selected setting groups, with undo and persistence', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.image-positioner canvas')).toHaveAttribute('data-ready', 'true');
+  await page.getByRole('spinbutton', { name: '曝光度数值', exact: true }).fill('1');
+  await page.getByRole('spinbutton', { name: '色温数值', exact: true }).fill('20');
+  await page.getByRole('button', { name: '复制设置', exact: true }).click();
+  const copyDialog = page.getByRole('dialog', { name: '复制调整设置', exact: true });
+  await copyDialog.getByRole('button', { name: '取消全选' }).click();
+  await expect(copyDialog.getByRole('button', { name: '复制所选设置' })).toBeDisabled();
+  await copyDialog.getByRole('checkbox', { name: '基本色调', exact: true }).check();
+  await copyDialog.getByRole('button', { name: '复制所选设置' }).click();
+  await page.locator('.filmstrip-photo').nth(1).click();
+  await page.getByRole('spinbutton', { name: '色温数值', exact: true }).fill('-25');
+  await page.getByRole('button', { name: '粘贴', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: '曝光度数值', exact: true })).toHaveValue('1');
+  await expect(page.getByRole('spinbutton', { name: '色温数值', exact: true })).toHaveValue('-25');
+  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await expect(page.getByRole('spinbutton', { name: '曝光度数值', exact: true })).toHaveValue('0');
+  await page.getByRole('button', { name: '重做', exact: true }).click();
+  await page.locator('.filmstrip-photo').first().click({ modifiers: ['ControlOrMeta'] });
+  await page.getByRole('button', { name: '同步设置', exact: true }).click();
+  const syncDialog = page.getByRole('dialog', { name: '同步调整设置', exact: true });
+  await syncDialog.getByRole('button', { name: '取消全选' }).click();
+  await syncDialog.getByRole('checkbox', { name: '白平衡', exact: true }).check();
+  await syncDialog.getByRole('button', { name: '同步到 1 张照片', exact: true }).click();
+  await page.locator('.filmstrip-photo').nth(1).click();
+  await expect(page.getByRole('spinbutton', { name: '色温数值', exact: true })).toHaveValue('20');
+  await expect(page.getByRole('spinbutton', { name: '曝光度数值', exact: true })).toHaveValue('1');
+  await expect(page.locator('.save-status')).toHaveText('已保存到本地');
+  await page.reload();
+  await page.locator('.filmstrip-photo').nth(1).click();
+  await expect(page.getByRole('spinbutton', { name: '色温数值', exact: true })).toHaveValue('20');
+});
+
+test('mobile directory drawer exposes virtual copies and snapshots without overlapping adjustment drawer', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await expect(page.locator('.image-positioner canvas')).toHaveAttribute('data-ready', 'true');
+  await page.getByRole('button', { name: '打开目录面板', exact: true }).click();
+  await expect(page.locator('.sidebar')).toBeVisible();
+  await page.getByRole('button', { name: '副本与快照', exact: true }).click();
+  await page.getByRole('button', { name: '创建虚拟副本', exact: true }).click();
+  await expect(page.locator('.filmstrip-photo')).toHaveCount(3);
+  await page.getByRole('textbox', { name: '快照名称', exact: true }).fill('手机快照');
+  await page.getByRole('button', { name: '保存快照', exact: true }).click();
+  await expect(page.getByRole('button', { name: '恢复快照 手机快照', exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.screenshot({ path: '/tmp/lrc-qa/catalog-drawer-mobile.png' });
+  await page.getByRole('button', { name: '打开调整面板', exact: true }).click();
+  await expect(page.locator('.sidebar')).not.toBeVisible();
+  await expect(page.locator('.inspector')).toBeVisible();
+});

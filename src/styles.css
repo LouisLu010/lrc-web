@@ -323,6 +323,7 @@ kbd { font: 9px ui-monospace, monospace; color: #babac9; border: 1px solid #4747
   .mobile-panel-toggle { display: inline-flex; }
   .workspace, .workspace.sidebar-hidden, .workspace.inspector-hidden, .workspace.sidebar-hidden.inspector-hidden { grid-template-columns: minmax(0,1fr); }
   .sidebar { display: none; }
+  .mobile-sidebar-open .sidebar { display: flex; visibility: visible; position: fixed; z-index: 30; left: 0; width: min(310px, 85vw); top: 123px; bottom: 0; box-shadow: 12px 0 40px #0008; }
   .develop-workspace, .library-workspace { grid-column: 1; }
   .inspector { display: none; }
   .mobile-inspector-open .inspector { display: flex; visibility: visible; position: fixed; z-index: 30; right: 0; width: min(310px, 85vw); top: 123px; bottom: 0; box-shadow: -12px 0 40px #0008; }

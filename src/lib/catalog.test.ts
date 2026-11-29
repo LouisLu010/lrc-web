@@ -6,6 +6,7 @@ import type { Root } from 'react-dom/client';
 import * as exifr from 'exifr';
 import * as catalogFunctions from './catalog';
 import * as storageFunctions from './storage';
+import * as rawDecoder from './raw/raw-decoder';
 import { useCatalog } from '../hooks/useCatalog';
 import {
   applyPhotoEdits, createId, createPhotoRecord, fingerprintBlob, hydratePhoto,
@@ -15,6 +16,7 @@ import {
 import type { Photo } from '../types';
 
 vi.mock('exifr', () => ({ parse: vi.fn() }));
+vi.mock('./raw/raw-decoder', () => ({ decodeRawFile: vi.fn() }));
 
 function photo(): Photo {
   return {
@@ -45,8 +47,11 @@ describe('import validation and identity', () => {
   it('accepts a recognized extension when MIME information is absent', () => {
     expect(() => validateImportFile({ name: 'PHOTO.JPEG', size: 20, type: '' })).not.toThrow();
   });
-  it.each(['image.NEF', 'image.DNG', 'image.HEIC', 'image.tiff', 'image.cr3'])('rejects unsupported camera formats: %s', (name) => {
-    expect(() => validateImportFile({ name, size: 20, type: 'image/jpeg' })).toThrow('RAW, TIFF and HEIC');
+  it.each(['image.NEF', 'image.DNG', 'image.cr3', 'image.ARW', 'image.RAF'])('accepts camera RAW formats: %s', (name) => {
+    expect(() => validateImportFile({ name, size: 20, type: '' })).not.toThrow();
+  });
+  it.each(['image.HEIC', 'image.tiff', 'image.heif'])('rejects unsupported camera formats: %s', (name) => {
+    expect(() => validateImportFile({ name, size: 20, type: 'image/jpeg' })).toThrow('TIFF and HEIC');
   });
   it('rejects empty, oversized, and unrelated files before decoding', () => {
     expect(() => validateImportFile({ name: 'a.png', size: 0, type: 'image/png' })).toThrow('empty');
@@ -116,6 +121,7 @@ describe('metadata and thumbnail import', () => {
     vi.mocked(exifr.parse).mockResolvedValueOnce({ Model: 'Camera A' });
     const result = await importPhotoFile(new File(['valid image bytes'], 'test.png', { type: 'image/png' }));
     expect(result.name).toBe('test.png');
+    expect(result.contentId).toBe(result.id);
     expect(result.blob).toBeInstanceOf(Blob);
     expect(result.url).toMatch(/^blob:/);
     expect(result.metadata.camera).toBe('Camera A');
@@ -124,13 +130,44 @@ describe('metadata and thumbnail import', () => {
     expect(result.history[0].settings.curve[0].y).toBe(0);
     releasePhoto(result);
   });
-  it('uses extension-derived MIME when file metadata is missing', async () => {
+  it.each(['', 'application/octet-stream', 'application/binary'])('uses extension-derived MIME when file metadata is %j', async (type) => {
     stubImageEnvironment();
     for (const [name, mime] of [['a.png', 'image/png'], ['a.webp', 'image/webp'], ['a.gif', 'image/gif'], ['a.jpg', 'image/jpeg']]) {
-      const imported = await importPhotoFile(new File(['bytes'], name));
+      const imported = await importPhotoFile(new File(['bytes'], name, { type }));
       expect(imported.mime).toBe(mime);
+      expect(imported.blob?.type).toBe(type);
       releasePhoto(imported);
     }
+  });
+  it('preserves the original RAW and uses decoded pixels for its thumbnail and display URL', async () => {
+    stubImageEnvironment();
+    const original = new File(['sensor mosaic'], 'capture.DNG');
+    const previewBlob = new Blob(['decoded full resolution'], { type: 'image/png' });
+    const raw = { decoder: 'LibRaw test', sensorWidth: 1200, sensorHeight: 800, outputBitDepth: 8 as const, colorSpace: 'srgb' as const };
+    vi.mocked(rawDecoder.decodeRawFile).mockResolvedValueOnce({ previewBlob, width: 1200, height: 800, metadata: { camera: 'RAW Camera', iso: 200 }, raw });
+    vi.mocked(exifr.parse).mockResolvedValueOnce({ ISO: 400 });
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const imported = await importPhotoFile(original);
+    expect(rawDecoder.decodeRawFile).toHaveBeenCalledWith(original);
+    expect(imported.blob).toBe(original);
+    expect(imported.contentId).toBe(imported.id);
+    expect(imported.previewBlob).toBe(previewBlob);
+    expect(imported.raw).toEqual(raw);
+    expect(imported.mime).toBe('image/x-adobe-dng');
+    expect(imported.metadata).toMatchObject({ camera: 'RAW Camera', iso: 400 });
+    expect(createUrl.mock.calls.every(([blob]) => blob === previewBlob)).toBe(true);
+    releasePhoto(imported);
+  });
+  it('propagates RAW decode errors instead of silently showing embedded previews', async () => {
+    vi.mocked(rawDecoder.decodeRawFile).mockRejectedValueOnce(new Error('RAW decoding failed: unsupported compression'));
+    await expect(importPhotoFile(new File(['raw data'], 'capture.nef'))).rejects.toThrow('unsupported compression');
+  });
+  it('hydrates RAW from its persisted PNG preview instead of trying to display the RAW file', () => {
+    const previewBlob = new Blob(['png'], { type: 'image/png' });
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const hydrated = hydratePhoto({ ...photo(), blob: new Blob(['raw']), previewBlob });
+    expect(createUrl).toHaveBeenLastCalledWith(previewBlob);
+    releasePhoto(hydrated);
   });
   it('hydrates a source URL or blob and only revokes blob URLs', () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL');
@@ -170,6 +207,12 @@ describe('non-destructive edit history', () => {
     expect(branched.history).toHaveLength(3);
     expect(branched.edits.contrast).toBe(0);
     expect(branched.history[2].label).toBe('曝光');
+  });
+  it.each(['绘制蒙版', '移动蒙版'])('keeps completed %s gestures as separate undo steps', (label) => {
+    const first = applyPhotoEdits(photo(), { exposure: 1 }, label, 2000);
+    const second = applyPhotoEdits(first, { exposure: 2 }, label, 2050);
+    expect(second.history).toHaveLength(3);
+    expect(restorePhotoHistory(second, 1).edits.exposure).toBe(1);
   });
   it('ignores invalid history positions and protects stored snapshots', () => {
     const original = applyPhotoEdits(photo(), { exposure: 1 }, '曝光', 2000);
@@ -432,7 +475,7 @@ describe('catalog hook lifecycle and persistence ordering', () => {
 
   it('isolates bad files, skips duplicates, and reports static GIF handling', async () => {
     const importer = vi.spyOn(catalogFunctions, 'importPhotoFile');
-    importer.mockRejectedValueOnce(new Error('RAW, TIFF and HEIC are not supported.'))
+    importer.mockRejectedValueOnce(new Error('TIFF and HEIC are not supported.'))
       .mockResolvedValueOnce(photo())
       .mockResolvedValueOnce({ ...photo(), id: 'gif-photo', mime: 'image/gif' });
     await mount();
@@ -440,7 +483,7 @@ describe('catalog hook lifecycle and persistence ordering', () => {
     expect(current.photos.map((item) => item.id)).toEqual(['test', 'gif-photo']);
     expect(current.selectedId).toBe('gif-photo');
     expect(current.busy).toBe(false);
-    expect(current.error).toContain('暂不支持 RAW');
+    expect(current.error).toContain('暂不支持 TIFF');
     expect(current.error).toContain('重复照片');
     expect(current.error).toContain('不保留动画');
     expect(vi.mocked(storageFunctions.saveCatalogChanges).mock.calls[0][0].upserts?.map((item) => item.id)).toEqual(['gif-photo']);

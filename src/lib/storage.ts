@@ -4,8 +4,8 @@ import { createSeedCatalog } from './seed';
 
 export const CATALOG_DB_NAME = 'classic-web-darkroom';
 const DB_VERSION = 1;
-type StoredPhoto = Omit<PhotoRecord, 'blob'>;
-interface OriginalRecord { id: string; blob: Blob }
+type StoredPhoto = Omit<PhotoRecord, 'blob' | 'previewBlob'>;
+interface OriginalRecord { id: string; blob: Blob; previewBlob?: Blob }
 interface CatalogValue<T> { key: string; value: T }
 export interface CatalogChanges { upserts?: PhotoRecord[]; deleteIds?: string[]; albums?: Album[] }
 let connection: Promise<IDBDatabase> | undefined;
@@ -55,11 +55,15 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
 function stripRuntimePhoto(photo: PhotoRecord): StoredPhoto {
   // 显式白名单防止将临时 blob URL 或其他运行时字段持久化。
   return {
-    id: photo.id, name: photo.name, source: photo.source, thumbnail: photo.thumbnail,
+    id: photo.id, ...(photo.contentId ? { contentId: photo.contentId } : {}), name: photo.name, source: photo.source, thumbnail: photo.thumbnail,
     width: photo.width, height: photo.height, bytes: photo.bytes, mime: photo.mime,
     importedAt: photo.importedAt, metadata: photo.metadata, rating: photo.rating,
     flag: photo.flag, color: photo.color, keywords: photo.keywords, albumIds: photo.albumIds,
     edits: photo.edits, history: photo.history, historyIndex: photo.historyIndex,
+    ...(photo.raw ? { raw: photo.raw } : {}),
+    ...(photo.virtualCopyOf ? { virtualCopyOf: photo.virtualCopyOf } : {}),
+    ...(photo.copyName ? { copyName: photo.copyName } : {}),
+    ...(photo.snapshots ? { snapshots: photo.snapshots } : {}),
   };
 }
 
@@ -69,20 +73,26 @@ export async function saveCatalogChanges(changes: CatalogChanges): Promise<void>
   const done = transactionDone(transaction);
   const photos = transaction.objectStore('photos');
   const originals = transaction.objectStore('originals');
-  const deleted = new Set(changes.deleteIds ?? []);
-  for (const id of deleted) { photos.delete(id); originals.delete(id); }
-  for (const photo of changes.upserts ?? []) {
-    if (deleted.has(photo.id)) continue;
-    photos.put(stripRuntimePhoto(photo));
-    if (photo.blob) {
-      // 原图不可变，仅首次写入，调整参数不反复复制大文件。
-      const request = originals.getKey(photo.id);
-      request.onsuccess = () => { if (request.result === undefined) originals.put({ id: photo.id, blob: photo.blob }); };
+  try {
+    const deleted = new Set(changes.deleteIds ?? []);
+    for (const id of deleted) { photos.delete(id); originals.delete(id); }
+    for (const photo of changes.upserts ?? []) {
+      if (deleted.has(photo.id)) continue;
+      photos.put(stripRuntimePhoto(photo));
+      if (photo.blob) {
+        // 原图不可变，仅首次写入，调整参数不反复复制大文件。
+        const request = originals.getKey(photo.id);
+        request.onsuccess = () => { if (request.result === undefined) originals.put({ id: photo.id, blob: photo.blob, ...(photo.previewBlob ? { previewBlob: photo.previewBlob } : {}) }); };
+      }
     }
+    const catalog = transaction.objectStore('catalog');
+    if (changes.albums !== undefined) catalog.put({ key: 'albums', value: changes.albums });
+    catalog.put({ key: 'initialized', value: true });
+  } catch (error) {
+    try { transaction.abort(); } catch { /* 事务可能已由浏览器终止。 */ }
+    await done.catch(() => undefined);
+    throw error;
   }
-  const catalog = transaction.objectStore('catalog');
-  if (changes.albums !== undefined) catalog.put({ key: 'albums', value: changes.albums });
-  catalog.put({ key: 'initialized', value: true });
   await done;
 }
 
@@ -136,10 +146,13 @@ export async function loadCatalog(): Promise<{ photos: Photo[]; albums: Album[] 
     requestResult(transaction.objectStore('originals').getAll() as IDBRequest<OriginalRecord[]>),
     requestResult(transaction.objectStore('catalog').get('albums') as IDBRequest<CatalogValue<Album[]> | undefined>),
   ]);
-  const blobs = new Map(originals.map((original) => [original.id, original.blob]));
+  const blobs = new Map(originals.map((original) => [original.id, original]));
   const photos = storedPhotos
     .sort((a, b) => a.importedAt - b.importedAt || a.id.localeCompare(b.id))
-    .map((photo) => hydratePhoto({ ...photo, blob: blobs.get(photo.id) ?? null }));
+    .map((photo) => {
+      const original = blobs.get(photo.id);
+      return hydratePhoto({ ...photo, blob: original?.blob ?? null, ...(original?.previewBlob ? { previewBlob: original.previewBlob } : {}) });
+    });
   return { photos, albums: storedAlbums?.value ?? [] };
 }
 

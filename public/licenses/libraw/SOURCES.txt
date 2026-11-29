@@ -1,0 +1,18 @@
+Classic Web Darkroom includes an unmodified WebAssembly build of LibRaw.
+
+Wrapper: @colorhythm/libraw-wasm 1.1.1
+License: MIT (LICENSE)
+Source revision: 9b0f59a5e0f6d3d12a8f6fa594015ef4f30a6e95
+Source: https://github.com/colorhythm/libraw-wasm/tree/9b0f59a5e0f6d3d12a8f6fa594015ef4f30a6e95
+Package: https://registry.npmjs.org/@colorhythm/libraw-wasm/-/libraw-wasm-1.1.1.tgz
+
+Embedded LibRaw: 0.22.1-Release
+This distribution elects the CDDL 1.0 option (LICENSE.CDDL).
+The upstream alternative LGPL 2.1 license is retained in LICENSE.LGPL.
+Upstream copyright and third-party notices are in COPYRIGHT.
+Corresponding LibRaw source is the LibRaw submodule at the wrapper source
+revision linked above. The build scripts and TypeScript bindings are in the
+same source repository. No LibRaw source or WASM modifications were made.
+
+The WASM asset is loaded independently on first RAW import. Camera files stay
+on the user's device and are never sent to a remote decoding service.

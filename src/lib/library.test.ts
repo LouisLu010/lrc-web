@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterPhotos, formatBytes, INITIAL_FILTER, isEdited } from './library';
+import { filterPhotos, formatBytes, INITIAL_FILTER, isEdited, photoDisplayName } from './library';
 import type { Photo } from '../types';
 
 const photos = [
@@ -31,5 +31,7 @@ describe('library filtering', () => {
     expect(formatBytes(1048576)).toBe('1.0 MB');
     expect(isEdited(photos[0])).toBe(true);
     expect(isEdited(photos[1])).toBe(false);
+    expect(photoDisplayName(photos[0])).toBe('山野10.jpg');
+    expect(photoDisplayName({ name: 'studio.dng', copyName: '副本 1' })).toBe('studio.dng · 副本 1');
   });
 });

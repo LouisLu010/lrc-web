@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feature-parity objective="继续复刻，直到功能一样" status="incomplete" reviewed="2026-11-29">
+  <spec-entry category="quality" keywords="scope,parity,acceptance" date="2026-11-29" source="user-goal;README.md:1">
+    <requirement>目标是 Lightroom Classic 的完整可用工作流程。仅地图和联机拍摄由用户明确排除。</requirement>
+    <acceptance>每项须有可操作界面、真实结果、异常处理、持久化、撤销或适用的恢复流程，以及独立验证。控件占位、不同功能的替代、仅编译通过均不算完成。</acceptance>
+    <status>本清单记录已发现差距，不把当前实现或当前测试范围当作完整目标。下列 partial 表示已有实现但仍未证明功能等同。</status>
+  </spec-entry>
+  <spec-entry category="quality" keywords="reference,documentation" date="2026-11-29" source="https://helpx.adobe.com/lightroom-classic/user-guide.html">
+    <requirement>以官方用户指南中的模块及子功能继续拆解验收范围；涉及算法的项目需参考照片与数值结果，不能仅凭名称相同认定等同。</requirement>
+    <status>已核对官方目录、蒙版说明、修改模块选项。尚未逐项建立全部参考样例，整体不完整。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="import,raw,formats" date="2026-11-29" source="src/lib/catalog.ts:1;src/lib/raw/raw-codec.ts:1">
+    <requirement>常见图像与相机 RAW 导入、传感器开发、导入预设、重命名、重复检测、原件管理。</requirement>
+    <status>partial：位图及 LibRaw 传感器解码；仍缺 TIFF/HEIC、16 位编辑管线、RAW 参数重开发、完整机型实测、文件夹监视与导入模板。</status>
+    <evidence>e2e/raw-import.spec.ts；无内嵌预览 CFA DNG 解码、持久化、调整与导出。</evidence>
+  </spec-entry>
+  <spec-entry category="arch" keywords="catalog,backup,folders" date="2026-11-29" source="src/lib/catalog-archive.ts:1;src/lib/storage.ts:1">
+    <requirement>目录备份、恢复、导入合并、多目录切换、文件夹移动、缺失原件定位。</requirement>
+    <status>partial：本应用 ZIP 备份合并恢复；仍缺 .lrcat 兼容、多目录、外部文件夹和缺失文件工作流程。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="library,collections,metadata" date="2026-11-29" source="src/lib/library.ts:1;src/components/LibraryWorkspace.tsx:1">
+    <requirement>评级标记、颜色、关键字层级、元数据批量管理、收藏夹集合、智能收藏夹、堆叠、视频与人物整理。</requirement>
+    <status>partial：基础筛选与收藏夹；仍缺智能规则、集合层级、堆叠、批量元数据模板、人物识别和视频流程。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="versions,history,snapshots" date="2026-11-29" source="src/lib/photo-versions.ts:1">
+    <requirement>虚拟副本、命名快照、历史跳转、版本重命名及主版本切换。</requirement>
+    <status>partial：独立副本、快照保存/恢复/删除及历史；仍缺主版本切换、快照重命名及更多批量管理。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="develop,tone,color" date="2026-11-29" source="src/lib/image-engine.ts:1;src/lib/color-grading.ts:1">
+    <requirement>基本色调、白平衡、曲线、分色、黑白混色、分级、配置文件与校准。</requirement>
+    <status>partial：常用色调、RGB 合成曲线、HSL 与分级；仍缺单独 RGB 通道曲线、参数曲线、点颜色、校准、相机配置文件与结果等同性验证。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="presets,sync,copy" date="2026-11-29" source="src/lib/edit-transfer.ts:1;src/lib/defaults.ts:1">
+    <requirement>选择参数复制同步、自动同步、用户预设保存/组织/导入/导出、自适应预设。</requirement>
+    <status>partial：分组复制同步与内置预设；仍缺用户预设库、自动同步、XMP 预设兼容及自适应预设。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="mask,brush,range" date="2026-11-29" source="src/lib/local-masks.ts:1;https://helpx.adobe.com/lightroom-classic/help/masking.html">
+    <requirement>画笔、线性/径向渐变、范围选区、加减交集、蒙版管理、全部局部调整参数与 AI 选区。</requirement>
+    <status>partial：手工画笔擦除、几何与范围选区；仍缺蒙版组合、全套局部色调/细节参数、自动边缘约束、深度范围、主体/天空/人物/对象识别。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="retouch,heal,remove" date="2026-11-29" source="src/lib/retouch.ts:1">
+    <requirement>仿制、修复、红眼、内容识别移除、生成式移除及干扰物移除。</requirement>
+    <status>partial：手工仿制与颜色匹配修复；仍缺红眼、内容识别/生成式及灰尘/反光/人物自动移除。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="geometry,lens,upright" date="2026-11-29" source="src/lib/perspective.ts:1">
+    <requirement>裁剪旋转、手动变换、自动/引导 Upright、镜头失真/暗角/色差与配置文件校正。</requirement>
+    <status>partial：裁剪旋转与手动透视；仍缺 Upright、镜头数据库及色差/去边校正。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="detail,denoise,enhance" date="2026-11-29" source="src/lib/image-engine.ts:1">
+    <requirement>锐化参数、明亮度/颜色降噪、AI 降噪、细节增强和超分辨率。</requirement>
+    <status>partial：单参数锐化；其余未实现。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="merge,hdr,panorama" date="2026-11-29" source="README.md:46">
+    <requirement>HDR、全景、HDR 全景、对齐、去鬼影、投影、边界变形、批量合并。</requirement>
+    <status>missing。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="hdr,color-management,soft-proof" date="2026-11-29" source="README.md:46">
+    <requirement>高位深工作流、广色域、ICC、软打样、色域警告与 HDR 显示/输出。</requirement>
+    <status>missing：当前为 8 位浏览器 sRGB 管线。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="lens-blur,depth" date="2026-11-29" source="https://helpx.adobe.com/lightroom-classic/user-guide.html">
+    <requirement>深度图、焦点范围、镜头模糊和散景控制。</requirement>
+    <status>missing。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="export,metadata,watermark" date="2026-11-29" source="src/lib/export.ts:1;src/components/Dialogs.tsx:1">
+    <requirement>完整格式、尺寸单位/分辨率、输出锐化、元数据保留策略、图文水印、导出预设与重命名模板。</requirement>
+    <status>partial：JPEG/PNG/WebP、尺寸、质量、文字水印和 ZIP；仍缺 TIFF/16 位、原文件导出、元数据控制、输出锐化、水印编辑器及导出预设。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="view,compare,survey" date="2026-11-29" source="src/components/DevelopWorkspace.tsx:1">
+    <requirement>放大平移、锁定对比、筛选视图、多显示器、柔光背景、裁切警告与色彩诊断。</requirement>
+    <status>partial：网格、胶片带、适合/缩放与前后对比；仍缺平移、照片间锁定对比、筛选视图、多窗口、警告与矢量示波器。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="book,print,slideshow,web" date="2026-11-29" source="src/components/PublicationWorkspace.tsx:1">
+    <requirement>画册多页模板/排版、完整打印包/色彩管理、幻灯片音乐/视频导出、Web 模板与发布。</requirement>
+    <status>partial：简易画册/联系表浏览器打印、基础幻灯片、离线画廊；仍缺复杂模板、自由排版、专业打印、音乐/视频及远端发布流程。</status>
+  </spec-entry>
+  <spec-entry category="arch" keywords="interop,xmp,external" date="2026-11-29" source="README.md:46">
+    <requirement>XMP/ACR 侧车、外部编辑往返、发布服务、同步服务、插件及内容凭证。</requirement>
+    <status>missing：不得用本应用目录 ZIP 冒充 Adobe 目录或侧车兼容。</status>
+  </spec-entry>
+  <spec-entry category="quality" keywords="excluded,map,tether" date="2026-11-29" source="user-instruction:地图，联机不要">
+    <requirement>排除地图模块和联机拍摄，不据此自动排除其他功能。</requirement>
+    <status>excluded-by-user。</status>
+  </spec-entry>
+</feature-parity>

@@ -1,9 +1,10 @@
 import * as exifr from 'exifr';
 import { defaultEdits, normalizeEdits } from './defaults';
+import { isRawFile, rawMimeType } from './raw/raw-formats';
 import type { EditSettings, Photo, PhotoMetadata, PhotoRecord } from '../types';
 
 const SUPPORTED_EXTENSIONS = /\.(jpe?g|png|webp|gif)$/i;
-const UNSUPPORTED_CAMERA_FORMATS = /\.(arw|cr2|cr3|nef|nrw|raf|rw2|orf|pef|srw|dng|raw|heic|heif|tiff?)$/i;
+const UNSUPPORTED_CAMERA_FORMATS = /\.(heic|heif|tiff?)$/i;
 const SUPPORTED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 const MAX_IMPORT_BYTES = 150 * 1024 * 1024;
 const MAX_HISTORY_LENGTH = 100;
@@ -14,10 +15,10 @@ export function createId(prefix: string): string {
 
 export function validateImportFile(file: Pick<File, 'name' | 'size' | 'type'>): void {
   if (UNSUPPORTED_CAMERA_FORMATS.test(file.name)) {
-    throw new Error('RAW, TIFF and HEIC are not supported. Export JPEG, PNG or WebP first.');
+    throw new Error('TIFF and HEIC are not supported. Export JPEG, PNG or WebP first.');
   }
-  if (!SUPPORTED_MIME_TYPES.has(file.type) && !SUPPORTED_EXTENSIONS.test(file.name)) {
-    throw new Error('Unsupported image format. Use JPEG, PNG, WebP or GIF.');
+  if (!isRawFile(file) && !SUPPORTED_MIME_TYPES.has(file.type) && !SUPPORTED_EXTENSIONS.test(file.name)) {
+    throw new Error('Unsupported image format. Use JPEG, PNG, WebP, GIF or a supported camera RAW format.');
   }
   if (file.size === 0) throw new Error('The image file is empty.');
   if (file.size > MAX_IMPORT_BYTES) throw new Error('The image exceeds the 150 MB import limit.');
@@ -87,7 +88,7 @@ export async function makeThumbnail(blob: Blob): Promise<{ width: number; height
 }
 
 export function createPhotoRecord(
-  values: Pick<PhotoRecord, 'id' | 'name' | 'blob' | 'source' | 'thumbnail' | 'width' | 'height' | 'bytes' | 'mime'> & Partial<Pick<PhotoRecord, 'metadata' | 'albumIds' | 'importedAt'>>,
+  values: Pick<PhotoRecord, 'id' | 'name' | 'blob' | 'source' | 'thumbnail' | 'width' | 'height' | 'bytes' | 'mime'> & Partial<Pick<PhotoRecord, 'metadata' | 'albumIds' | 'importedAt' | 'previewBlob' | 'raw' | 'contentId'>>,
 ): PhotoRecord {
   const now = values.importedAt ?? Date.now();
   const edits = defaultEdits();
@@ -108,10 +109,20 @@ export function createPhotoRecord(
 
 export async function importPhotoFile(file: File): Promise<Photo> {
   validateImportFile(file);
+  if (isRawFile(file)) {
+    const { decodeRawFile } = await import('./raw/raw-decoder');
+    const [id, decoded, metadata] = await Promise.all([fingerprintBlob(file), decodeRawFile(file), readExif(file)]);
+    const preview = await makeThumbnail(decoded.previewBlob);
+    const record = createPhotoRecord({
+      id, contentId: id, name: file.name, blob: file, previewBlob: decoded.previewBlob, source: '', ...preview,
+      bytes: file.size, mime: rawMimeType(file), raw: decoded.raw, metadata: { ...decoded.metadata, ...metadata },
+    });
+    return { ...record, url: URL.createObjectURL(decoded.previewBlob) };
+  }
   const [id, preview, metadata] = await Promise.all([fingerprintBlob(file), makeThumbnail(file), readExif(file)]);
   const record = createPhotoRecord({
-    id, name: file.name, blob: file, source: '', ...preview, bytes: file.size,
-    mime: file.type || (/\.png$/i.test(file.name) ? 'image/png' : /\.webp$/i.test(file.name) ? 'image/webp' : /\.gif$/i.test(file.name) ? 'image/gif' : 'image/jpeg'),
+    id, contentId: id, name: file.name, blob: file, source: '', ...preview, bytes: file.size,
+    mime: SUPPORTED_MIME_TYPES.has(file.type) ? file.type : (/\.png$/i.test(file.name) ? 'image/png' : /\.webp$/i.test(file.name) ? 'image/webp' : /\.gif$/i.test(file.name) ? 'image/gif' : 'image/jpeg'),
     metadata,
   });
   return { ...record, url: URL.createObjectURL(file) };
@@ -122,7 +133,8 @@ export function hydratePhoto(record: PhotoRecord): Photo {
     ...record,
     edits: normalizeEdits(record.edits),
     history: record.history.map(entry => ({ ...entry, settings: normalizeEdits(entry.settings) })),
-    url: record.blob ? URL.createObjectURL(record.blob) : record.source,
+    snapshots: record.snapshots?.map(snapshot => ({ ...snapshot, settings: normalizeEdits(snapshot.settings) })),
+    url: record.previewBlob ? URL.createObjectURL(record.previewBlob) : record.blob ? URL.createObjectURL(record.blob) : record.source,
   };
 }
 
@@ -135,7 +147,8 @@ export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, labe
   if (JSON.stringify(edits) === JSON.stringify(photo.edits)) return photo;
   const history = photo.history.slice(0, photo.historyIndex + 1);
   const last = history.at(-1);
-  const canCoalesce = photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
+  const completedGesture = label === '绘制蒙版' || label === '移动蒙版';
+  const canCoalesce = !completedGesture && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
   const entry = { id: canCoalesce && last ? last.id : createId('history'), label, timestamp: now, settings: structuredClone(edits) };
   if (canCoalesce) history[history.length - 1] = entry;
   else history.push(entry);

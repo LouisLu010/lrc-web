@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { SlidersHorizontal, Crop, CircleDashed, RotateCcw, RotateCw, FlipHorizontal2, Plus, Trash2, WandSparkles, Flag, X, Bandage } from 'lucide-react';
-import type { ColorLabel, EditSettings, HistogramData, HslChannel, LocalMask, Photo, PhotoRecord } from '../types';
+import { SlidersHorizontal, Crop, CircleDashed, RotateCcw, RotateCw, FlipHorizontal2, WandSparkles, Flag, X, Bandage } from 'lucide-react';
+import type { ColorLabel, EditSettings, HistogramData, HslChannel, Photo, PhotoRecord } from '../types';
 import { defaultEdits, HSL_CHANNELS } from '../lib/defaults';
 import { formatBytes } from '../lib/library';
 import { Histogram } from './Histogram';
@@ -9,6 +9,7 @@ import { ToneCurve } from './ToneCurve';
 import { ColorGradingPanel } from './ColorGradingPanel';
 import { TransformPanel } from './TransformPanel';
 import { RetouchPanel } from './RetouchPanel';
+import { MaskPanel } from './MaskPanel';
 import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
 
 export type EditTool = 'adjust' | 'crop' | 'mask' | 'retouch';
@@ -51,9 +52,6 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
   const edits = photo?.edits ?? defaultEdits();
   const editNumber = (key: keyof EditSettings, label: string) => (value: number) => onEdit({ [key]: value }, label);
-  const activeMask = edits.masks.find((mask) => mask.id === maskId);
-  const updateMask = (patch: Partial<LocalMask>) => onEdit({ masks: edits.masks.map((mask) => mask.id === maskId ? { ...mask, ...patch } : mask) }, '局部蒙版');
-  const addMask = (type: LocalMask['type']) => { const id = crypto.randomUUID(); onEdit({ masks: [...edits.masks, { id, type, x: 0.5, y: 0.5, radius: 0.4, exposure: 0.3, temperature: 0, saturation: 0, inverted: false }] }, type === 'radial' ? '径向蒙版' : '线性渐变'); onMask(id); };
 
   return <aside className="inspector" aria-label="照片调整面板">
     <Histogram data={histogram} photo={photo} />
@@ -78,12 +76,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <Slider label="拉直角度" value={edits.straighten} min={-45} max={45} step={0.1} onChange={editNumber('straighten', '拉直')} />
           <div className="button-row"><button className="button" onClick={() => onEdit({ rotation: (edits.rotation - 90 + 360) % 360 }, '逆时针旋转')} title="逆时针旋转"><RotateCcw size={15} /></button><button className="button" onClick={() => onEdit({ rotation: (edits.rotation + 90) % 360 }, '顺时针旋转')} title="顺时针旋转"><RotateCw size={15} /></button><button className="button" onClick={() => onEdit({ flipHorizontal: !edits.flipHorizontal }, '水平翻转')} title="水平翻转"><FlipHorizontal2 size={15} /></button><button className="button" onClick={() => { onCropReset(); onEdit({ crop: null, straighten: 0, rotation: 0, flipHorizontal: false }, '重置裁剪'); }}>重置</button></div>
         </Panel>}
-        {tool === 'mask' && !library && <Panel title="局部蒙版">
-          <div className="button-row"><button className="button" onClick={() => addMask('radial')}><Plus size={13} />径向</button><button className="button" onClick={() => addMask('linear')}><Plus size={13} />线性</button></div>
-          <p className="panel-note">创建蒙版后，点击照片移动中心位置。</p>
-          {edits.masks.map((mask, index) => <div className={`mask-row ${mask.id === maskId ? 'selected' : ''}`} key={mask.id}><button onClick={() => onMask(mask.id)}><CircleDashed size={15} />{mask.type === 'radial' ? '径向' : '线性'}蒙版 {index + 1}</button><button className="icon-button" aria-label={`删除蒙版 ${index + 1}`} onClick={() => { onEdit({ masks: edits.masks.filter(m => m.id !== mask.id) }, '删除蒙版'); onMask(null); }}><Trash2 size={13} /></button></div>)}
-          {activeMask && <><Slider label="蒙版范围" value={activeMask.radius} min={0.05} max={1} step={0.01} reset={0.4} onChange={(radius) => updateMask({ radius })} /><Slider label="局部曝光" value={activeMask.exposure} min={-5} max={5} step={0.05} onChange={(exposure) => updateMask({ exposure })} /><Slider label="局部色温" value={activeMask.temperature} onChange={(temperature) => updateMask({ temperature })} /><Slider label="局部饱和度" value={activeMask.saturation} onChange={(saturation) => updateMask({ saturation })} /><label className="checkbox-field"><input type="checkbox" checked={activeMask.inverted} onChange={(event) => updateMask({ inverted: event.target.checked })} />反转蒙版</label></>}
-        </Panel>}
+        {tool === 'mask' && !library && <MaskPanel masks={edits.masks} selectedId={maskId} onSelect={onMask} onChange={(masks, label) => onEdit({ masks }, label)} />}
         <Panel title={library ? '快速修改照片' : '基本'} action={<button className="text-button" onClick={onAuto}><WandSparkles size={12} />自动</button>}>
           <div className="treatment-row"><span className="muted">处理方式</span><div className="segmented"><button className={!edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: false }, '彩色')}>彩色</button><button className={edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: true }, '黑白')}>黑白</button></div></div>
           <div className="profile-row"><span className="muted">配置文件</span><span>标准 sRGB</span><span className="tiny-dot" /></div>

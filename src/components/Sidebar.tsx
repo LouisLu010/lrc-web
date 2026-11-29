@@ -3,6 +3,7 @@ import type { Album, Photo, Preset } from '../types';
 import { PRESETS } from '../lib/defaults';
 import { Panel } from './Controls';
 import { PhotoCanvas } from './PhotoCanvas';
+import { PhotoVersionsPanel } from './PhotoVersionsPanel';
 
 interface Props {
   photos: Photo[];
@@ -16,9 +17,13 @@ interface Props {
   onImport: () => void;
   onExport: () => void;
   canExport: boolean;
+  onCreateCopy: () => void;
+  onCreateSnapshot: (name: string) => boolean;
+  onRestoreSnapshot: (id: string) => boolean;
+  onDeleteSnapshot: (id: string) => void;
 }
 
-export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport }: Props) {
+export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot }: Props) {
   return <aside className="sidebar" aria-label="目录与预设">
     <div className="sidebar-scroll">
       <Panel title="导航器" action={<span className="navigator-fit">适合</span>}>
@@ -38,6 +43,7 @@ export function Sidebar({ photos, photo, albums, collection, onCollection, onAlb
         <div className="preset-group-label">Classic 精选</div>
         {PRESETS.map((preset, index) => <button className="preset-row" key={preset.id} onClick={() => onPreset(preset)} disabled={!photo}><span className={`preset-swatch swatch-${index}`} /><span>{preset.name}</span><ChevronRight size={12} /></button>)}
       </Panel>
+      <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} />
       <Panel title="历史记录" defaultOpen={false} action={<History size={13} className="muted" />}>
         {photo ? photo.history.map((entry, index) => <button key={entry.id} className={`history-row ${photo.historyIndex === index ? 'active' : ''} ${index > photo.historyIndex ? 'future' : ''}`} onClick={() => onHistory(index)}><span>{photo.historyIndex === index ? <Check size={12} /> : <span className="history-dot" />}</span><span>{entry.label}</span><small>{new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</small></button>).reverse() : <p className="panel-note">调整历史会显示在这里。</p>}
       </Panel>

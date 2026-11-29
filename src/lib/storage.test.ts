@@ -56,6 +56,31 @@ describe('local catalog persistence', () => {
     expect(await result.photos[0].blob?.text()).toBe('original pixels');
     result.photos.forEach(releasePhoto);
   });
+  it('restores RAW originals, decoded previews, virtual copies and named snapshots independently', async () => {
+    const original = photo('raw');
+    original.blob = new Blob(['sensor samples'], { type: 'image/x-adobe-dng' });
+    original.previewBlob = new Blob(['decoded pixels'], { type: 'image/png' });
+    original.raw = { decoder: 'LibRaw', sensorWidth: 600, sensorHeight: 400, outputBitDepth: 8, colorSpace: 'srgb' };
+    original.snapshots = [{ id: 'snapshot', name: 'Before warmth', createdAt: 1100, settings: structuredClone(original.edits) }];
+    const copy = { ...original, id: 'copy', virtualCopyOf: original.id, copyName: 'Copy 1', edits: { ...original.edits, exposure: 2 } };
+    await saveCatalogChanges({ upserts: [original, copy] });
+    await closeCatalog();
+    let result = await loadCatalog();
+    const restored = result.photos.find(item => item.id === 'raw')!;
+    expect(await restored.blob?.text()).toBe('sensor samples');
+    expect(await restored.previewBlob?.text()).toBe('decoded pixels');
+    expect(restored.raw).toEqual(original.raw);
+    expect(restored.snapshots).toEqual(original.snapshots);
+    expect(await (await fetch(restored.url)).text()).toBe('decoded pixels');
+    expect(result.photos.find(item => item.id === 'copy')).toMatchObject({ virtualCopyOf: 'raw', copyName: 'Copy 1', edits: { exposure: 2 } });
+    result.photos.forEach(releasePhoto);
+    await deletePhoto('raw');
+    result = await loadCatalog();
+    expect(result.photos).toHaveLength(1);
+    expect(await result.photos[0].blob?.text()).toBe('sensor samples');
+    expect(await result.photos[0].previewBlob?.text()).toBe('decoded pixels');
+    result.photos.forEach(releasePhoto);
+  });
   it('does not persist runtime object URLs', async () => {
     await savePhoto({ ...photo(), url: 'blob:expired-runtime-url' } as PhotoRecord);
     const result = await loadCatalog();

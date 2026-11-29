@@ -131,6 +131,7 @@ test('multi-selection syncs edits and exports a valid ZIP', async ({ page }) => 
   await expect(page.getByRole('button', { name: '同步设置', exact: true })).toBeEnabled();
   await page.getByRole('spinbutton', { name: '对比度数值', exact: true }).fill('18');
   await page.getByRole('button', { name: '同步设置', exact: true }).click();
+  await page.getByRole('button', { name: '同步到 1 张照片', exact: true }).click();
   await page.locator('.filmstrip-photo').first().click();
   await expect(page.getByRole('spinbutton', { name: '对比度数值', exact: true })).toHaveValue('18');
   await page.locator('.filmstrip-photo').nth(1).click({ modifiers: ['ControlOrMeta'] });
@@ -147,9 +148,9 @@ test('multi-selection syncs edits and exports a valid ZIP', async ({ page }) => 
   }
 });
 
-test('unsupported RAW is rejected and deleting every photo persists an empty catalog', async ({ page }) => {
-  await importPhotos(page, [{ name: 'camera.CR3', mimeType: 'application/octet-stream', buffer: Buffer.from('raw-not-supported') }]);
-  await expect(page.getByRole('alert')).toContainText('暂不支持 RAW');
+test('corrupt RAW is rejected and deleting every photo persists an empty catalog', async ({ page }) => {
+  await importPhotos(page, [{ name: 'camera.CR3', mimeType: 'application/octet-stream', buffer: Buffer.from('invalid-raw-sensor-data') }]);
+  await expect(page.getByRole('alert')).toContainText('RAW 解码失败');
   await expect(page.locator('.photo-card')).toHaveCount(2);
   await page.getByRole('button', { name: '全选', exact: true }).click();
   await page.getByRole('button', { name: '从目录移除所选照片', exact: true }).click();

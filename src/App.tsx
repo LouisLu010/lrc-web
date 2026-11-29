@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
-import { AlertCircle, Check, ChevronDown, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Database, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
 import type { EditSettings, HistogramData, Module, PhotoRecord } from './types';
 import { useCatalog } from './hooks/useCatalog';
 import { applyPhotoEdits } from './lib/catalog';
 import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
 import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
 import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } from './lib/retouch';
+import { selectEditSettings, type EditGroupId } from './lib/edit-transfer';
 import { Sidebar } from './components/Sidebar';
 import { Inspector, type EditTool } from './components/Inspector';
 import { DevelopWorkspace } from './components/DevelopWorkspace';
@@ -14,6 +15,8 @@ import { Filmstrip } from './components/Filmstrip';
 import { PublicationWorkspace } from './components/PublicationWorkspace';
 import { AlbumDialog, ExportDialog, HelpDialog, ImportDialog } from './components/Dialogs';
 import { Modal } from './components/Controls';
+import { CatalogDialog } from './components/CatalogDialog';
+import { EditTransferDialog } from './components/EditTransferDialog';
 import './styles.css';
 
 const MODULES: { id: Module; name: string }[] = [
@@ -37,12 +40,13 @@ export default function App() {
   const [retouchSampling, setRetouchSampling] = useState(false);
   const [retouchId, setRetouchId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
-  const [clipboard, setClipboard] = useState<EditSettings | null>(null);
-  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | null>(null);
+  const [clipboard, setClipboard] = useState<Partial<EditSettings> | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | null>(null);
   const [toast, setToast] = useState('');
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [inspectorHidden, setInspectorHidden] = useState(false);
   const [mobileInspector, setMobileInspector] = useState(false);
+  const [mobileSidebar, setMobileSidebar] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [publicationScope, setPublicationScope] = useState<'collection' | 'selected'>('collection');
 
@@ -56,6 +60,7 @@ export default function App() {
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 3800); return () => clearTimeout(timeout); }, [toast]);
   useEffect(() => { setMaskId(null); setHistogram(null); setRetouchSource(null); setRetouchId(null); setRetouchSampling(false); }, [selectedId]);
   useEffect(() => { if (retouchId && !activePhoto?.edits.retouches.some(stroke => stroke.id === retouchId)) setRetouchId(null); }, [activePhoto?.edits.retouches, retouchId]);
+  useEffect(() => { if (maskId && !activePhoto?.edits.masks.some(mask => mask.id === maskId)) setMaskId(null); }, [activePhoto?.edits.masks, maskId]);
   useEffect(() => {
     if (ready && selectedId && !filteredPhotos.some(photo => photo.id === selectedId)) {
       setSelectedId(filteredPhotos[0]?.id ?? null);
@@ -79,9 +84,23 @@ export default function App() {
   const navigatePhoto = (direction: number) => { if (!filteredPhotos.length) return; const index = filteredPhotos.findIndex(photo => photo.id === selectedId); handleSelect(filteredPhotos[(index + direction + filteredPhotos.length) % filteredPhotos.length].id); };
   const updateFilter = (patch: Partial<LibraryFilter>) => { const next = { ...filter, ...patch }; setFilter(next); const filtered = filterPhotos(photos, next); const visibleIds = new Set(filtered.map(photo => photo.id)); setSelectedIds(ids => ids.filter(id => visibleIds.has(id))); if (!filtered.some(photo => photo.id === selectedId)) { setSelectedId(filtered[0]?.id ?? null); setSelectedIds(filtered[0] ? [filtered[0].id] : []); } };
   const updateMetadata = (patch: Partial<PhotoRecord>) => { if (activePhoto) catalog.updatePhoto(activePhoto.id, patch); };
-  const copySettings = () => { if (activePhoto) { setClipboard(structuredClone(activePhoto.edits)); notify('已复制当前照片的调整设置'); } };
+  const copySettings = () => { if (activePhoto) setDialog('copy'); };
   const pasteSettings = () => { if (clipboard && activePhoto) { catalog.updateEdits(structuredClone(clipboard), '粘贴调整设置'); notify('已应用复制的调整设置'); } };
-  const syncSettings = () => { if (!activePhoto || effectiveIds.length < 2) return; catalog.setPhotos(current => current.map(photo => effectiveIds.includes(photo.id) && photo.id !== activePhoto.id ? applyPhotoEdits(photo, structuredClone(activePhoto.edits), '同步调整设置') : photo)); notify(`已将当前调整同步到 ${effectiveIds.length - 1} 张照片`); };
+  const syncSettings = () => { if (activePhoto && effectiveIds.length > 1) setDialog('sync'); };
+  const transferSettings = (groups: EditGroupId[]) => {
+    if (!activePhoto) return;
+    const patch = selectEditSettings(activePhoto.edits, groups);
+    if (dialog === 'copy') { setClipboard(patch); notify(`已复制 ${groups.length} 组调整设置`); }
+    else { catalog.setPhotos(current => current.map(photo => effectiveIds.includes(photo.id) && photo.id !== activePhoto.id ? applyPhotoEdits(photo, structuredClone(patch), '同步调整设置') : photo)); notify(`已将所选调整同步到 ${effectiveIds.length - 1} 张照片`); }
+    setDialog(null);
+  };
+  const createVirtualCopy = () => {
+    const id = catalog.createVirtualCopy();
+    if (!id) return;
+    setSelectedIds([id]);
+    setFilter(INITIAL_FILTER);
+    notify('已创建独立编辑的虚拟副本');
+  };
   const importFiles = async (files: File[]) => { if (!catalog.canWrite || busy || !files.length) return; await catalog.importFiles(files); setDialog(null); setFilter(INITIAL_FILTER); setSelectedIds([]); setModule('library'); };
   const handleRender = useCallback((canvas: HTMLCanvasElement) => { const sample = document.createElement('canvas'); sample.width = 256; sample.height = Math.max(1, Math.round(canvas.height / canvas.width * 256)); const context = sample.getContext('2d', { willReadFrequently: true }); if (!context) return; context.drawImage(canvas, 0, 0, sample.width, sample.height); setHistogram(computeHistogram(context.getImageData(0, 0, sample.width, sample.height).data)); }, []);
   const autoEdit = async () => { if (!activePhoto) return; const photo = activePhoto; try { const image = await loadImage(photo.url); const canvas = renderPhoto(image, photo.edits, { maxDimension: 400, before: true }); const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data; const suggestion = suggestAutoEdits(data); catalog.setPhotos(current => current.map(item => item.id === photo.id ? applyPhotoEdits(item, suggestion, '自动调整') : item)); notify(`已自动调整「${photo.name}」`); } catch { catalog.setError('自动调整失败，请重新导入照片后重试。'); } };
@@ -127,12 +146,26 @@ export default function App() {
 
   const dragOver = (event: DragEvent<HTMLDivElement>) => { if (event.dataTransfer.types.includes('Files') && catalog.canWrite && !dialog) { event.preventDefault(); setDragging(true); } };
 
-  return <div className={`app-shell ${mobileInspector ? 'mobile-inspector-open' : ''}`} onDragOver={dragOver} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={(event) => { if (!dialog) { event.preventDefault(); setDragging(false); void importFiles(Array.from(event.dataTransfer.files)); } }}>
-    <header className="app-header"><div className="brand"><div className="brand-mark">Cr</div><div><strong>CLASSIC</strong><span>WEB DARKROOM</span></div></div><nav className="module-navigation" aria-label="工作模块">{MODULES.map(item => <button key={item.id} className={module === item.id ? 'active' : ''} aria-current={module === item.id ? 'page' : undefined} onClick={() => setModule(item.id)}>{item.name}</button>)}</nav><div className="header-actions"><button className="icon-button" aria-label="使用帮助" title="帮助与快捷键" onClick={() => setDialog('help')}><HelpCircle size={17} /></button><button className="button header-export" onClick={() => setDialog('export')} disabled={!selectedPhotos.length}><Download size={14} /><span>导出</span><ChevronDown size={11} /></button></div></header>
-    <div className="catalog-bar"><div className="toolbar-group"><button className={`icon-button ${sidebarHidden ? '' : 'active'}`} title="显示或隐藏左侧面板" aria-label="切换左侧面板" onClick={() => setSidebarHidden(value => !value)}><PanelLeftClose size={14} /></button><span className="catalog-dot" /><span>我的照片目录</span><span className="muted catalog-bar-path">/ {collectionName}</span></div><div className="toolbar-group">{isPublication && <select className="publication-source" aria-label="出版照片来源" value={publicationScope} onChange={(event) => setPublicationScope(event.target.value as typeof publicationScope)}><option value="collection">当前集合 · {filteredPhotos.length} 张</option><option value="selected">已选照片 · {selectedPhotos.length} 张</option></select>}<span className={`save-status ${catalog.saveState}`} role="status">{busy || catalog.saveState === 'saving' ? <LoaderCircle size={11} className="spin" /> : catalog.saveState === 'error' ? <AlertCircle size={11} /> : <Check size={11} />}{!ready ? '正在打开目录' : busy ? '正在导入' : catalog.saveState === 'saving' ? '正在保存' : catalog.saveState === 'error' ? '保存失败' : '已保存到本地'}</span><button className="icon-button desktop-panel-toggle" aria-label="切换右侧面板" title="显示或隐藏调整面板" onClick={() => setInspectorHidden(value => !value)}><PanelRightClose size={14} /></button><button className="icon-button mobile-panel-toggle" aria-label="打开调整面板" onClick={() => setMobileInspector(value => !value)}><PanelRightClose size={17} /></button></div></div>
+  return <div className={`app-shell ${mobileInspector ? 'mobile-inspector-open' : ''} ${mobileSidebar ? 'mobile-sidebar-open' : ''}`} onDragOver={dragOver} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }} onDrop={(event) => { if (!dialog) { event.preventDefault(); setDragging(false); void importFiles(Array.from(event.dataTransfer.files)); } }}>
+    <header className="app-header"><div className="brand"><div className="brand-mark">Cr</div><div><strong>CLASSIC</strong><span>WEB DARKROOM</span></div></div><nav className="module-navigation" aria-label="工作模块">{MODULES.map(item => <button key={item.id} className={module === item.id ? 'active' : ''} aria-current={module === item.id ? 'page' : undefined} onClick={() => setModule(item.id)}>{item.name}</button>)}</nav><div className="header-actions"><button className="icon-button" aria-label="目录备份与恢复" title="目录备份与恢复" disabled={!catalog.canWrite || busy} onClick={() => setDialog('catalog')}><Database size={17} /></button><button className="icon-button" aria-label="使用帮助" title="帮助与快捷键" onClick={() => setDialog('help')}><HelpCircle size={17} /></button><button className="button header-export" onClick={() => setDialog('export')} disabled={!selectedPhotos.length}><Download size={14} /><span>导出</span><ChevronDown size={11} /></button></div></header>
+    <div className="catalog-bar">
+      <div className="toolbar-group">
+        <button className={`icon-button desktop-panel-toggle ${sidebarHidden ? '' : 'active'}`} title="显示或隐藏左侧面板" aria-label="切换左侧面板" onClick={() => setSidebarHidden(value => !value)}><PanelLeftClose size={14} /></button>
+        <button className="icon-button mobile-panel-toggle" aria-label="打开目录面板" aria-expanded={mobileSidebar} onClick={() => { setMobileSidebar(value => !value); setMobileInspector(false); }}><PanelLeftClose size={17} /></button>
+        <span className="catalog-dot" /><span>我的照片目录</span><span className="muted catalog-bar-path">/ {collectionName}</span>
+      </div>
+      <div className="toolbar-group">
+        {isPublication && <select className="publication-source" aria-label="出版照片来源" value={publicationScope} onChange={(event) => setPublicationScope(event.target.value as typeof publicationScope)}><option value="collection">当前集合 · {filteredPhotos.length} 张</option><option value="selected">已选照片 · {selectedPhotos.length} 张</option></select>}
+        <span className={`save-status ${catalog.saveState}`} role="status">{busy || catalog.saveState === 'saving' ? <LoaderCircle size={11} className="spin" /> : catalog.saveState === 'error' ? <AlertCircle size={11} /> : <Check size={11} />}{!ready ? '正在打开目录' : busy ? '正在导入' : catalog.saveState === 'saving' ? '正在保存' : catalog.saveState === 'error' ? '保存失败' : '已保存到本地'}</span>
+        <button className="icon-button desktop-panel-toggle" aria-label="切换右侧面板" title="显示或隐藏调整面板" onClick={() => setInspectorHidden(value => !value)}><PanelRightClose size={14} /></button>
+        <button className="icon-button mobile-panel-toggle" aria-label="打开调整面板" aria-expanded={mobileInspector} onClick={() => { setMobileInspector(value => !value); setMobileSidebar(false); }}><PanelRightClose size={17} /></button>
+      </div>
+    </div>
     {catalog.error && <div className="error-banner" role="alert"><AlertCircle size={15} /><span>{catalog.error}</span><button className="icon-button" aria-label="关闭提示" onClick={() => catalog.setError(null)}><X size={14} /></button></div>}
     <div className={`workspace ${sidebarHidden ? 'sidebar-hidden' : ''} ${inspectorHidden && !isPublication ? 'inspector-hidden' : ''}`}>
-      <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={(preset) => { catalog.updateEdits(preset.settings, `预设：${preset.name}`); setModule('develop'); setTool('adjust'); notify(`已应用「${preset.name}」`); }} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0} />
+      <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={(preset) => { catalog.updateEdits(preset.settings, `预设：${preset.name}`); setModule('develop'); setTool('adjust'); notify(`已应用「${preset.name}」`); }} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
+        onCreateCopy={createVirtualCopy} onCreateSnapshot={catalog.createSnapshot} onRestoreSnapshot={catalog.restoreSnapshot} onDeleteSnapshot={catalog.deleteSnapshot}
+      />
       {module === 'library' ? <LibraryWorkspace
         photos={filteredPhotos} selectedIds={effectiveIds} activeId={selectedId}
         onSelect={handleSelect} onOpen={(id) => { handleSelect(id); setModule('develop'); }}
@@ -154,7 +187,7 @@ export default function App() {
       />}
       {!isPublication && <Inspector
         photo={activePhoto} histogram={histogram} tool={tool}
-        onTool={(value) => { setTool(value); setModule('develop'); if (value === 'retouch') setCompare(false); }}
+        onTool={(value) => { setTool(value); setModule('develop'); if (value === 'retouch' || value === 'mask') setCompare(false); }}
         retouchBrush={retouchBrush} onRetouchBrush={(patch) => setRetouchBrush(value => ({ ...value, ...patch }))}
         retouchSource={retouchSource} retouchSampling={retouchSampling} onRetouchSampling={setRetouchSampling}
         retouchId={retouchId} onRetouchSelect={setRetouchId}
@@ -171,6 +204,8 @@ export default function App() {
     {dialog === 'export' && <ExportDialog selected={selectedPhotos} allPhotos={filteredPhotos} onClose={() => setDialog(null)} onDone={notify} />}
     {dialog === 'album' && <AlbumDialog albums={catalog.albums} count={effectiveIds.length} onClose={() => setDialog(null)} onCreate={(name, include) => { const album = catalog.createAlbum(name); if (!album) return; if (include) catalog.addToAlbum(effectiveIds, album.id); setDialog(null); notify(`已创建收藏夹「${album.name}」`); }} onAdd={(id) => { catalog.addToAlbum(effectiveIds, id); setDialog(null); notify('已添加到收藏夹'); }} />}
     {dialog === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
+    {dialog === 'catalog' && <CatalogDialog photoCount={photos.length} albumCount={catalog.albums.length} onBackup={catalog.backupCatalog} onRestore={async file => { const result = await catalog.restoreCatalog(file); setFilter(INITIAL_FILTER); setSelectedIds([]); notify(`已恢复 ${result.photos} 张照片和 ${result.albums} 个收藏夹`); return result; }} onClose={() => setDialog(null)} />}
+    {(dialog === 'copy' || dialog === 'sync') && activePhoto && <EditTransferDialog mode={dialog} sourceName={activePhoto.copyName ? `${activePhoto.name} · ${activePhoto.copyName}` : activePhoto.name} targetCount={effectiveIds.length - 1} onApply={transferSettings} onClose={() => setDialog(null)} />}
     {dialog === 'delete' && <Modal title="从目录中移除照片" onClose={() => setDialog(null)}><div className="modal-body"><p>将从浏览器目录中移除所选的 {effectiveIds.length} 张照片及其编辑记录。</p><p className="muted">你设备上的源文件不会被删除。尚未导出的调整将在移除后丢失。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { void catalog.removePhotos(effectiveIds).then((removed) => { if (!removed) return; setSelectedIds([]); setDialog(null); notify('已从目录中移除照片'); }); }}>移除 {effectiveIds.length} 张照片</button></footer></Modal>}
     {toast && <div className="toast" role="status"><Check size={15} />{toast}</div>}
     {dragging && <div className="drop-overlay"><ImagePlus size={44} /><h2>松开以导入照片</h2><p>原图将安全保存在当前浏览器</p></div>}
