@@ -11,9 +11,15 @@
 .photo-versions form { margin-top: 12px; }
 .photo-versions .field { margin-bottom: 10px; }
 .photo-snapshot-list { margin-top: 12px; }
-.photo-snapshot-row { display: flex; gap: 4px; align-items: center; border-top: 1px solid #333337; }
+.photo-snapshot-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; border-top: 1px solid #333337; padding-bottom: 5px; }
+.photo-snapshot-row:focus-visible { outline: 1px solid #e8cda4; outline-offset: 2px; }
 .photo-snapshot-row > button:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 10px 2px; text-align: left; }
 .photo-snapshot-row > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .photo-snapshot-row > button:first-child:hover { color: #e8cda4; }
 .photo-snapshot-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.snapshot-before-button { display: flex; align-items: center; justify-content: flex-start; gap: 6px; flex-basis: 100%; min-height: 30px; padding: 4px 2px; text-align: left; color: #a9a9ae; font-size: 11px; }
+.snapshot-before-button:hover:not(:disabled) { color: #e8cda4; }
+.snapshot-before-summary { display: grid; gap: 7px; color: #bcbcc3; font-size: 11px; }
+.snapshot-before-summary .button { justify-content: center; white-space: normal; }
 .snapshot-update-confirm { margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
+@media (pointer: coarse) { .snapshot-before-button { min-height: 38px; } }

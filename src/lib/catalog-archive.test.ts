@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPhotoRecord, makeThumbnail } from './catalog';
 import { createCatalogArchive, MAX_ARCHIVE_BYTES, prepareArchiveMerge, readCatalogArchive, validateArchiveEdits } from './catalog-archive';
 import { defaultEdits } from './defaults';
-import type { PhotoRecord } from '../types';
+import type { EditSettings, PhotoRecord } from '../types';
 
 vi.mock('./catalog', async importOriginal => ({ ...await importOriginal<typeof import('./catalog')>(), makeThumbnail: vi.fn() }));
 
@@ -22,6 +22,39 @@ async function changeArchive(blob: Blob, change: (manifest: any, zip: JSZip) => 
 beforeEach(() => { vi.mocked(makeThumbnail).mockReset(); vi.mocked(makeThumbnail).mockResolvedValue({ width: 320, height: 240, thumbnail: 'data:image/jpeg;base64,new' }); });
 
 describe('complete catalog archives', () => {
+  it('round trips complete Before overrides independently of snapshots and repeated merged restores', async () => {
+    const original = photo(); original.beforeSettings = { ...defaultEdits(), exposure: 1.5, rotation: 90, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } };
+    original.beforeSettings.channelCurves.red[0].y = 0.1;
+    original.beforeSettings.parametricCurve.shadows = 20;
+    original.beforeSettings.retouches = [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }];
+    original.snapshots = [{ id: 'snapshot', name: 'Unrelated', createdAt: 1, settings: defaultEdits() }];
+    const restored = await readCatalogArchive(await createCatalogArchive([original, { ...original, id: 'copy', virtualCopyOf: original.id }], []));
+    expect(restored.photos[0].beforeSettings).toEqual(original.beforeSettings);
+    expect(restored.photos[0].edits).toEqual(original.edits); expect(restored.photos[0].history).toEqual(original.history);
+    const first = prepareArchiveMerge(restored); const second = prepareArchiveMerge(restored);
+    first.photos[0].beforeSettings!.channelCurves.red[0].y = 0.7;
+    first.photos[0].beforeSettings!.retouches[0].source.x = 0.9;
+    for (const target of [original, restored.photos[0], restored.photos[1], first.photos[1], second.photos[0]]) {
+      expect(target.beforeSettings!.channelCurves.red[0].y).toBe(0.1);
+      expect(target.beforeSettings!.retouches[0].source.x).toBe(0.2);
+    }
+    expect(first.photos[0].snapshots![0].settings.exposure).toBe(0);
+  });
+
+  it('loads backups without Before and normalizes older Before parameters', async () => {
+    const archive = await createCatalogArchive([photo()], []);
+    expect((await readCatalogArchive(archive)).photos[0]).not.toHaveProperty('beforeSettings');
+    const legacy = await readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].beforeSettings = { exposure: 2 }; }));
+    expect(legacy.photos[0].beforeSettings).toEqual({ ...defaultEdits(), exposure: 2 });
+  });
+
+  it.each([null, [], 'invalid', { exposure: 'invalid' }, { curve: [] }, { crop: { x: 0 } }, { masks: [null] }, { channelCurves: { red: [{ x: 0.2, y: 0 }, { x: 1, y: 1 }] } }])('rejects malformed Before settings %j before decoding or yielding records', async beforeSettings => {
+    const archive = await createCatalogArchive([photo()], []);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].beforeSettings = beforeSettings; }))).rejects.toThrow();
+    expect(makeThumbnail).not.toHaveBeenCalled();
+    await expect(createCatalogArchive([{ ...photo(), beforeSettings: beforeSettings as unknown as EditSettings }], [])).rejects.toThrow();
+  });
+
   it('round trips originals, RAW previews, edits, histories, snapshots, metadata, albums, and virtual relationships', async () => {
     const original = photo(); original.albumIds = [album.id]; original.edits.exposure = 1.3;
     original.metadata = { camera: 'Camera', iso: 200 }; original.keywords = ['travel']; original.rating = 4;

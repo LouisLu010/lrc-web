@@ -2,6 +2,7 @@ import JSZip, { type JSZipObject } from 'jszip';
 import type { Album, PhotoRecord, Preset } from '../types';
 import { createId, fingerprintBlob, makeThumbnail } from './catalog';
 import { validateArchiveEdits } from './edit-validation';
+import { normalizeEdits } from './defaults';
 import { normalizeSmartCollectionDefinition } from './smart-collections';
 import { validateUserPresets } from './user-presets';
 export { validateArchiveEdits } from './edit-validation';
@@ -92,6 +93,7 @@ function validateManifest(value: unknown): Manifest {
       importedAt: number(photo.importedAt), metadata, rating: number(photo.rating, 0, 5), flag: photo.flag as PhotoRecord['flag'], color: photo.color as PhotoRecord['color'],
       keywords: array(photo.keywords, 1000).map(value => string(value, 200)), albumIds: [...new Set(memberships)], edits: validateArchiveEdits(photo.edits),
       history, historyIndex, snapshots, asset, ...(previewAsset ? { previewAsset } : {}), ...(raw ? { raw } : {}),
+      ...(photo.beforeSettings !== undefined ? { beforeSettings: validateArchiveEdits(photo.beforeSettings) } : {}),
       ...(photo.virtualCopyOf !== undefined ? { virtualCopyOf: string(photo.virtualCopyOf) } : {}), ...(photo.copyName !== undefined ? { copyName: string(photo.copyName, 100) } : {}),
     };
   });
@@ -178,6 +180,7 @@ export async function createCatalogArchive(photos: PhotoRecord[], albums: Album[
       id: photo.id, name: photo.name, width: photo.width, height: photo.height, bytes: photo.bytes, mime: originalMime, importedAt: photo.importedAt,
       metadata: photo.metadata, rating: photo.rating, flag: photo.flag, color: photo.color, keywords: photo.keywords, albumIds: photo.albumIds,
       edits: photo.edits, history: photo.history, historyIndex: photo.historyIndex, snapshots: photo.snapshots ?? [],
+      ...(photo.beforeSettings !== undefined ? { beforeSettings: photo.beforeSettings } : {}),
       ...(photo.virtualCopyOf ? { virtualCopyOf: photo.virtualCopyOf } : {}), ...(photo.copyName ? { copyName: photo.copyName } : {}), ...(photo.raw ? { raw: photo.raw } : {}),
       asset: await addAsset(blob, originalMime), ...(photo.previewBlob ? { previewAsset: await addAsset(photo.previewBlob) } : {}),
     });
@@ -244,7 +247,7 @@ export function prepareArchiveMerge(archive: CatalogArchive): CatalogArchive {
         root = photoIds.get(photo.virtualCopyOf) ?? orphanIds.get(photo.virtualCopyOf);
         if (!root) { root = createId('restored-master'); orphanIds.set(photo.virtualCopyOf, root); }
       }
-      return { ...photo, id: photoIds.get(photo.id)!, albumIds: photo.albumIds.map(id => albumIds.get(id)!), ...(root ? { virtualCopyOf: root } : {}) };
+      return { ...photo, id: photoIds.get(photo.id)!, albumIds: photo.albumIds.map(id => albumIds.get(id)!), ...(root ? { virtualCopyOf: root } : {}), ...(photo.beforeSettings !== undefined ? { beforeSettings: normalizeEdits(photo.beforeSettings) } : {}) };
     }),
   };
 }

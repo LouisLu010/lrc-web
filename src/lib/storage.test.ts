@@ -1,6 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPhotoRecord, releasePhoto } from './catalog';
+import { defaultEdits } from './defaults';
+import { resetPhotoBeforeSettings } from './photo-versions';
 import { createSeedCatalog } from './seed';
 import { CATALOG_DB_NAME, CatalogConflictError, closeCatalog, deletePhoto, loadCatalog, saveAlbums, saveCatalogChanges, savePhoto } from './storage';
 import type { PhotoRecord } from '../types';
@@ -44,6 +46,25 @@ beforeEach(async () => {
 afterEach(async () => { await closeCatalog(); vi.restoreAllMocks(); });
 
 describe('local catalog persistence', () => {
+  it('persists independent Before overrides across reconnects and removes a reset override', async () => {
+    const original = photo(); original.beforeSettings = { ...defaultEdits(), exposure: 1, crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 } };
+    original.beforeSettings.channelCurves.blue[0].y = 0.2;
+    await saveCatalogChanges({ upserts: [original, { ...photo('copy'), virtualCopyOf: original.id, beforeSettings: structuredClone(original.beforeSettings) }, photo('legacy')] });
+    await closeCatalog();
+    let result = await loadCatalog(); const restored = result.photos.find(item => item.id === original.id)!;
+    expect(restored.beforeSettings).toEqual(original.beforeSettings);
+    expect(restored.edits).toEqual(original.edits); expect(restored.history).toEqual(original.history);
+    restored.beforeSettings!.channelCurves.blue[0].y = 0.8;
+    expect(original.beforeSettings.channelCurves.blue[0].y).toBe(0.2);
+    expect(result.photos.find(item => item.id === 'copy')!.beforeSettings!.channelCurves.blue[0].y).toBe(0.2);
+    expect(result.photos.find(item => item.id === 'legacy')!.beforeSettings).toBeUndefined();
+    await savePhoto(resetPhotoBeforeSettings(restored)); result.photos.forEach(releasePhoto);
+    await closeCatalog(); result = await loadCatalog();
+    expect(result.photos.find(item => item.id === original.id)!).not.toHaveProperty('beforeSettings');
+    expect(result.photos.find(item => item.id === 'copy')!.beforeSettings!.exposure).toBe(1);
+    result.photos.forEach(releasePhoto);
+  });
+
   it('stores original bytes and edit metadata across a connection restart', async () => {
     const original = photo();
     original.edits.exposure = 1.25;

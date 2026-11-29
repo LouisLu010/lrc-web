@@ -17,7 +17,10 @@ const onRestoreSnapshot = vi.fn<Props['onRestoreSnapshot']>();
 const onDeleteSnapshot = vi.fn<Props['onDeleteSnapshot']>();
 const onRenameSnapshot = vi.fn<Props['onRenameSnapshot']>();
 const onUpdateSnapshot = vi.fn<Props['onUpdateSnapshot']>();
-const actions = [onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot];
+const onSetSnapshotAsBefore = vi.fn<Props['onSetSnapshotAsBefore']>();
+const onResetBeforeSettings = vi.fn<Props['onResetBeforeSettings']>();
+const onPreviewSnapshot = vi.fn<Props['onPreviewSnapshot']>();
+const actions = [onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, onSetSnapshotAsBefore, onResetBeforeSettings];
 
 function makePhoto(id = 'photo-a'): Photo {
   const photo = { ...createPhotoRecord({ id, name: `${id}.jpg`, blob: null, source: 'test', thumbnail: '', width: 400, height: 300, bytes: 1, mime: 'image/jpeg', importedAt: 1 }), url: 'test' };
@@ -50,6 +53,9 @@ async function fill(name: string, value: string) {
 }
 async function submitDialog() { await act(async () => dialog().querySelector('form')!.requestSubmit()); }
 function expectNoActions() { for (const action of actions) expect(action).not.toHaveBeenCalled(); }
+function previewRow(name = 'Warm') { const element = container.querySelector<HTMLElement>(`[role="group"][aria-label="预览快照 ${name}"]`); expect(element).not.toBeNull(); return element!; }
+async function pointer(element: Element, type: string, pointerType = 'mouse', relatedTarget: EventTarget | null = null) { await act(async () => element.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, relatedTarget }))); }
+async function focus(element: HTMLElement) { await act(async () => element.focus()); }
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -57,8 +63,10 @@ beforeEach(() => {
   vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { this.open = false; });
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   for (const action of actions) action.mockReset();
+  onPreviewSnapshot.mockReset();
   onCreateSnapshot.mockReturnValue(true); onRestoreSnapshot.mockReturnValue(true); onRenameSnapshot.mockReturnValue(true); onUpdateSnapshot.mockReturnValue(true);
-  props = { photo: makePhoto(), canWrite: true, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot };
+  onSetSnapshotAsBefore.mockReturnValue(true); onResetBeforeSettings.mockReturnValue(true);
+  props = { photo: makePhoto(), canWrite: true, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, onSetSnapshotAsBefore, onResetBeforeSettings, onPreviewSnapshot };
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -235,5 +243,90 @@ describe('Existing snapshot actions', () => {
     await render({ photo: full }); expect(button('保存快照').disabled).toBe(true);
     await act(async () => container.querySelector('.photo-versions form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     expect(onCreateSnapshot).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Snapshot comparison baseline', () => {
+  it('copies an explicit snapshot target to Before without restoring the photo', async () => {
+    await mount(); const before = structuredClone(props.photo);
+    await click('将快照 Warm 用作修改前比较');
+    expect(onSetSnapshotAsBefore).toHaveBeenCalledExactlyOnceWith('photo-a', 'warm');
+    expect(onRestoreSnapshot).not.toHaveBeenCalled(); expect(onUpdateSnapshot).not.toHaveBeenCalled(); expect(props.photo).toEqual(before);
+    expect(container.querySelector('[role="status"]')!.textContent).toBe('已将快照「Warm」用于修改前比较');
+    expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null);
+  });
+
+  it('offers a reset only for an existing custom baseline and forwards the correct photo', async () => {
+    await mount(); expect(container.textContent).not.toContain('恢复默认修改前比较');
+    await render({ photo: { ...makePhoto('photo-b'), beforeSettings: { ...defaultEdits(), exposure: 1 } } });
+    expect(container.textContent).toContain('修改前比较：自定义设置'); await click('恢复默认修改前比较');
+    expect(onResetBeforeSettings).toHaveBeenCalledExactlyOnceWith('photo-b');
+    expect(container.querySelector('[role="status"]')!.textContent).toBe('已恢复默认修改前比较');
+    expect(onRestoreSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('does not announce a failed baseline change or reset as successful', async () => {
+    onSetSnapshotAsBefore.mockReturnValue(false); onResetBeforeSettings.mockReturnValue(false);
+    await mount({ photo: { ...makePhoto(), beforeSettings: defaultEdits() } });
+    await click('将快照 Warm 用作修改前比较'); await click('恢复默认修改前比较');
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('blocks both baseline mutations when writes are unavailable', async () => {
+    await mount({ photo: { ...makePhoto(), beforeSettings: defaultEdits() }, canWrite: false });
+    expect(button('将快照 Warm 用作修改前比较').disabled).toBe(true); expect(button('恢复默认修改前比较').disabled).toBe(true);
+    await click('将快照 Warm 用作修改前比较'); await click('恢复默认修改前比较'); expectNoActions();
+  });
+});
+
+describe('Transient snapshot previews', () => {
+  it('previews on mouse entry and clears on leaving without performing any writes', async () => {
+    await mount(); await pointer(previewRow(), 'pointerover');
+    expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', 'warm'); expectNoActions();
+    await pointer(previewRow(), 'pointerout'); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null);
+  });
+
+  it('supports keyboard focus in a read-only catalog and clears when focus leaves the row', async () => {
+    await mount({ canWrite: false }); expect(previewRow().tabIndex).toBe(0);
+    await focus(previewRow()); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', 'warm');
+    await focus(previewRow('黑白')); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', 'mono');
+    await focus(button('副本与快照')); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null); expectNoActions();
+  });
+
+  it('keeps preview when moving focus or the mouse between controls inside one row', async () => {
+    await mount(); await focus(previewRow()); onPreviewSnapshot.mockClear();
+    await focus(button('将快照 Warm 用作修改前比较'));
+    expect(onPreviewSnapshot.mock.calls.every(([, id]) => id === 'warm')).toBe(true);
+    onPreviewSnapshot.mockClear();
+    await pointer(button('恢复快照 Warm'), 'pointerout', 'mouse', button('更新快照 Warm'));
+    expect(onPreviewSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('clears on pointer leave even when the row still has keyboard focus', async () => {
+    await mount(); await focus(previewRow()); await pointer(previewRow(), 'pointerout');
+    expect(document.activeElement).toBe(previewRow()); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null);
+  });
+
+  it('ignores touch entry and focus but permits subsequent keyboard navigation', async () => {
+    await mount(); await pointer(previewRow(), 'pointerover', 'touch'); expect(onPreviewSnapshot).not.toHaveBeenCalled();
+    await pointer(previewRow(), 'pointerdown', 'touch'); onPreviewSnapshot.mockClear();
+    await focus(button('恢复快照 Warm')); expect(onPreviewSnapshot).not.toHaveBeenCalled(); expectNoActions();
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' })));
+    await focus(previewRow('黑白')); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', 'mono');
+  });
+
+  it.each(['重命名快照', '更新快照'])('clears for %s and suppresses automatic return focus after closing', async label => {
+    await mount(); await focus(previewRow()); await click(`${label} Warm`);
+    expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null);
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' })));
+    await click('取消'); onPreviewSnapshot.mockClear(); await focus(button(`${label} Warm`));
+    expect(onPreviewSnapshot).not.toHaveBeenCalled();
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' })));
+    await focus(button('将快照 Warm 用作修改前比较')); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', 'warm');
+  });
+
+  it('clears when the panel is collapsed even if no pointer leave or blur event occurs', async () => {
+    await mount(); await pointer(previewRow(), 'pointerover'); await click('副本与快照');
+    expect(container.querySelector('.photo-snapshot-row')).toBeNull(); expect(onPreviewSnapshot).toHaveBeenLastCalledWith('photo-a', null);
   });
 });

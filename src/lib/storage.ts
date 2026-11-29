@@ -77,6 +77,7 @@ function stripRuntimePhoto(photo: PhotoRecord): StoredPhoto {
     ...(photo.virtualCopyOf ? { virtualCopyOf: photo.virtualCopyOf } : {}),
     ...(photo.copyName ? { copyName: photo.copyName } : {}),
     ...(photo.snapshots ? { snapshots: photo.snapshots } : {}),
+    ...(photo.beforeSettings !== undefined ? { beforeSettings: photo.beforeSettings } : {}),
   };
 }
 

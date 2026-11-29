@@ -4,7 +4,7 @@ import type { Album, EditSettings, Photo, PhotoRecord, Preset } from '../types';
 import { createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
-import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, updatePhotoSnapshot } from '../lib/photo-versions';
+import { addPhotoSnapshot, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, updatePhotoSnapshot } from '../lib/photo-versions';
 import { applySessionEdit, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
 import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
@@ -505,11 +505,11 @@ export function useCatalog() {
     return true;
   }, [ensureWritable, editPhotos]);
 
-  const changeSnapshot = useCallback((photoId: string, snapshotId: string, update: (photo: Photo) => Photo): boolean => {
+  const changeSnapshot = useCallback((photoId: string, snapshotId: string | undefined, update: (photo: Photo) => Photo): boolean => {
     if (!ensureWritable()) return false;
     if (busyRef.current) { setError('正在导入照片或恢复目录，请等待完成后再修改快照。'); return false; }
     const photo = photosRef.current.find(item => item.id === photoId);
-    if (!photo?.snapshots?.some(snapshot => snapshot.id === snapshotId)) { setError('目标照片或快照已不存在，请重新选择。'); return false; }
+    if (!photo || (snapshotId !== undefined && !photo.snapshots?.some(snapshot => snapshot.id === snapshotId))) { setError('目标照片或快照已不存在，请重新选择。'); return false; }
     try {
       const updated = update(photo);
       if (updated !== photo) setPhotos(current => current.map(item => item.id === photoId ? updated : item));
@@ -523,6 +523,8 @@ export function useCatalog() {
 
   const renameSnapshot = useCallback((photoId: string, snapshotId: string, name: string): boolean => changeSnapshot(photoId, snapshotId, photo => renamePhotoSnapshot(photo, snapshotId, name)), [changeSnapshot]);
   const updateSnapshot = useCallback((photoId: string, snapshotId: string): boolean => changeSnapshot(photoId, snapshotId, photo => updatePhotoSnapshot(photo, snapshotId)), [changeSnapshot]);
+  const setSnapshotAsBefore = useCallback((photoId: string, snapshotId: string): boolean => changeSnapshot(photoId, snapshotId, photo => copyPhotoSnapshotToBefore(photo, snapshotId)), [changeSnapshot]);
+  const resetBeforeSettings = useCallback((photoId: string): boolean => changeSnapshot(photoId, undefined, resetPhotoBeforeSettings), [changeSnapshot]);
 
   const deleteSnapshot = useCallback((id: string) => {
     const selected = selectedRef.current;
@@ -604,7 +606,7 @@ export function useCatalog() {
     activePhoto,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, editPhotos, runAsyncEdits, undo, redo, canUndo, canRedo, restoreHistory, resetEdits,
-    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, deleteSnapshot,
+    removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, renameSnapshot, updateSnapshot, setSnapshotAsBefore, resetBeforeSettings, deleteSnapshot,
     backupCatalog, restoreCatalog,
     saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,
   };

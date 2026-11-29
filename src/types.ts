@@ -111,6 +111,7 @@ export interface PhotoRecord {
   virtualCopyOf?: string;
   copyName?: string;
   snapshots?: PhotoSnapshot[];
+  beforeSettings?: EditSettings;
 }
 export interface Photo extends PhotoRecord { url: string }
 export interface Album { id: string; name: string; createdAt: number; smart?: SmartCollectionDefinition }

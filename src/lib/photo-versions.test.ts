@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPhotoRecord, hydratePhoto, releasePhoto } from './catalog';
-import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
+import { addPhotoSnapshot, copyPhotoSnapshotToBefore, createVirtualPhoto, removePhotoSnapshot, renamePhotoSnapshot, resetPhotoBeforeSettings, restorePhotoSnapshot, updatePhotoSnapshot } from './photo-versions';
 import { defaultEdits } from './defaults';
 import { createLocalMask } from './local-masks';
 import type { EditSettings } from '../types';
@@ -183,5 +183,84 @@ describe('snapshot maintenance', () => {
     expect(original.snapshots![0]).toMatchObject({ name: 'Shared at creation', settings: { exposure: 0 } });
     expect(copy.snapshots![0]).toMatchObject({ name: 'Shared at creation', settings: { exposure: 0 } });
     releasePhoto(original); releasePhoto(copy);
+  });
+});
+
+describe('snapshot before settings', () => {
+  it('copies complete snapshot settings while preserving current edits, history and source references', () => {
+    const original = photo(); const mask = createLocalMask('brush');
+    mask.strokes = [{ id: 'stroke', mode: 'paint', radius: 0.02, feather: 20, opacity: 90, points: [{ x: 0.25, y: 0.75 }] }];
+    original.edits = {
+      ...original.edits, exposure: 1.5, rotation: 90, straighten: 3, flipHorizontal: true,
+      crop: { x: 0.1, y: 0.2, width: 0.7, height: 0.6 }, masks: [mask],
+      retouches: [{ id: 'retouch', mode: 'clone', radius: 0.02, feather: 30, opacity: 90, source: { x: 0.2, y: 0.3 }, points: [{ x: 0.7, y: 0.8 }] }],
+    };
+    original.edits.curve[0].y = 0.1; original.edits.channelCurves.blue[0].y = 0.2;
+    original.edits.parametricCurve.shadows = 20; original.edits.colorGrading.shadows.hue = 180;
+    original.edits.perspective.vertical = 10; original.edits.detail.luminanceNoise = 20;
+    const saved = addPhotoSnapshot(original, 'Before'); const target = saved.snapshots![0];
+    const changed = { ...saved, edits: { ...defaultEdits(), exposure: -2 } };
+    Object.freeze(changed);
+    const copied = copyPhotoSnapshotToBefore(changed, target.id);
+    expect(copied.beforeSettings).toEqual(target.settings);
+    expect(copied.beforeSettings).not.toBe(target.settings);
+    for (const key of ['edits', 'history', 'historyIndex', 'snapshots', 'metadata', 'blob', 'url'] as const) expect(copied[key]).toBe(changed[key]);
+    copied.beforeSettings!.curve[0].y = 0.8; copied.beforeSettings!.channelCurves.blue[0].y = 0.9;
+    copied.beforeSettings!.masks[0].strokes![0].points[0].x = 0.5;
+    copied.beforeSettings!.retouches[0].source.x = 0.4; copied.beforeSettings!.crop!.x = 0.3;
+    expect(target.settings.curve[0].y).toBe(0.1); expect(target.settings.channelCurves.blue[0].y).toBe(0.2);
+    expect(target.settings.masks[0].strokes![0].points[0].x).toBe(0.25);
+    expect(target.settings.retouches[0].source.x).toBe(0.2); expect(target.settings.crop!.x).toBe(0.1);
+    expect(changed.beforeSettings).toBeUndefined(); releasePhoto(original);
+  });
+
+  it('normalizes legacy snapshots and treats only an existing equivalent Before as unchanged', () => {
+    const original = addPhotoSnapshot(photo(), 'Legacy'); const id = original.snapshots![0].id;
+    original.snapshots![0].settings = { exposure: 2 } as EditSettings;
+    const copied = copyPhotoSnapshotToBefore(original, id);
+    expect(copied.beforeSettings).toEqual({ ...defaultEdits(), exposure: 2 });
+    expect(copyPhotoSnapshotToBefore(copied, id)).toBe(copied);
+    const defaultSnapshot = addPhotoSnapshot(photo(), 'Default');
+    expect(copyPhotoSnapshotToBefore(defaultSnapshot, defaultSnapshot.snapshots![0].id)).not.toBe(defaultSnapshot);
+    releasePhoto(original); releasePhoto(defaultSnapshot);
+  });
+
+  it('keeps Before independent after its source snapshot is renamed, updated, restored or deleted', () => {
+    const original = addPhotoSnapshot(photo(), 'Saved'); const id = original.snapshots![0].id;
+    const copied = copyPhotoSnapshotToBefore(original, id); const before = copied.beforeSettings;
+    const changed = { ...copied, edits: { ...copied.edits, exposure: 3 } };
+    const renamed = renamePhotoSnapshot(changed, id, 'Changed');
+    const updated = updatePhotoSnapshot(renamed, id);
+    const restored = restorePhotoSnapshot(updated, id);
+    const removed = removePhotoSnapshot(restored, id);
+    expect(removed.snapshots).toEqual([]);
+    for (const value of [renamed, updated, restored, removed]) expect(value.beforeSettings).toBe(before);
+    expect(before!.exposure).toBe(0); expect(removed.edits.exposure).toBe(3); releasePhoto(original);
+  });
+
+  it('resets only the Before override and returns unchanged objects for absent targets and overrides', () => {
+    const original = photo();
+    expect(copyPhotoSnapshotToBefore(original, 'missing')).toBe(original);
+    expect(resetPhotoBeforeSettings(original)).toBe(original);
+    const saved = addPhotoSnapshot(original, 'Saved');
+    expect(copyPhotoSnapshotToBefore(saved, 'missing')).toBe(saved);
+    const copied = copyPhotoSnapshotToBefore(saved, saved.snapshots![0].id);
+    Object.freeze(copied);
+    const reset = resetPhotoBeforeSettings(copied);
+    expect(Object.hasOwn(reset, 'beforeSettings')).toBe(false);
+    expect(copied.beforeSettings).toEqual(saved.snapshots![0].settings);
+    for (const key of ['edits', 'history', 'historyIndex', 'snapshots', 'metadata', 'blob', 'url'] as const) expect(reset[key]).toBe(copied[key]);
+    expect(resetPhotoBeforeSettings(reset)).toBe(reset); releasePhoto(original);
+  });
+
+  it('deeply isolates Before across virtual copies including copies of copies', () => {
+    const saved = addPhotoSnapshot(photo(), 'Saved'); const original = copyPhotoSnapshotToBefore(saved, saved.snapshots![0].id);
+    const first = createVirtualPhoto(original, [original]); const second = createVirtualPhoto(first, [original, first]);
+    expect(first.beforeSettings).toEqual(original.beforeSettings); expect(second.beforeSettings).toEqual(first.beforeSettings);
+    first.beforeSettings!.curve[0].y = 0.4; second.beforeSettings!.channelCurves.red[0].y = 0.6;
+    expect(original.beforeSettings!.curve[0].y).toBe(0); expect(second.beforeSettings!.curve[0].y).toBe(0);
+    expect(original.beforeSettings!.channelCurves.red[0].y).toBe(0); expect(first.beforeSettings!.channelCurves.red[0].y).toBe(0);
+    expect(resetPhotoBeforeSettings(first).beforeSettings).toBeUndefined(); expect(original.beforeSettings).toBeDefined();
+    [original, first, second].forEach(releasePhoto);
   });
 });

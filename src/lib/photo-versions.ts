@@ -51,6 +51,21 @@ export function updatePhotoSnapshot(photo: Photo, id: string): Photo {
   return { ...photo, snapshots: photo.snapshots!.map(item => item.id === id ? { ...item, settings } : item) };
 }
 
+export function copyPhotoSnapshotToBefore(photo: Photo, id: string): Photo {
+  const snapshot = photo.snapshots?.find(item => item.id === id);
+  if (!snapshot) return photo;
+  const beforeSettings = normalizeEdits(snapshot.settings);
+  if (photo.beforeSettings !== undefined && JSON.stringify(normalizeEdits(photo.beforeSettings)) === JSON.stringify(beforeSettings)) return photo;
+  return { ...photo, beforeSettings };
+}
+
+export function resetPhotoBeforeSettings(photo: Photo): Photo {
+  if (photo.beforeSettings === undefined) return photo;
+  const updated = { ...photo };
+  delete updated.beforeSettings;
+  return updated;
+}
+
 export function restorePhotoSnapshot(photo: Photo, id: string, now = Date.now()): Photo {
   const snapshot = photo.snapshots?.find(item => item.id === id);
   if (!snapshot) return photo;

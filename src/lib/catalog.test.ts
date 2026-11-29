@@ -13,7 +13,8 @@ import {
   importPhotoFile, makeThumbnail, normalizeExif, normalizePhotoPatch, readExif,
   releasePhoto, restorePhotoHistory, validateImportFile,
 } from './catalog';
-import type { Photo } from '../types';
+import { defaultEdits } from './defaults';
+import type { EditSettings, Photo } from '../types';
 
 vi.mock('exifr', () => ({ parse: vi.fn() }));
 vi.mock('./raw/raw-decoder', () => ({ decodeRawFile: vi.fn() }));
@@ -179,6 +180,18 @@ describe('metadata and thumbnail import', () => {
     expect(blobPhoto.url).toMatch(/^blob:/);
     releasePhoto(blobPhoto);
     expect(revoke).toHaveBeenCalledOnce();
+  });
+  it('normalizes persisted Before settings independently without adding an override to legacy photos', () => {
+    const legacy = photo(); const record = { ...legacy, beforeSettings: { exposure: 1, curve: [{ x: 0, y: 0.1 }, { x: 1, y: 1 }] } as EditSettings };
+    const hydrated = hydratePhoto(record);
+    expect(hydrated.beforeSettings).toEqual({ ...defaultEdits(), exposure: 1, curve: record.beforeSettings.curve });
+    expect(hydrated.beforeSettings).not.toBe(record.beforeSettings);
+    hydrated.beforeSettings!.curve[0].y = 0.4;
+    expect(record.beforeSettings.curve[0].y).toBe(0.1);
+    expect(hydrated.edits.exposure).toBe(0); expect(hydrated.history[0].settings.exposure).toBe(0);
+    const oldPhoto = hydratePhoto(legacy);
+    expect(Object.hasOwn(oldPhoto, 'beforeSettings')).toBe(false);
+    releasePhoto(hydrated); releasePhoto(oldPhoto);
   });
 });
 

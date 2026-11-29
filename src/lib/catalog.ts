@@ -134,6 +134,7 @@ export function hydratePhoto(record: PhotoRecord): Photo {
     edits: normalizeEdits(record.edits),
     history: record.history.map(entry => ({ ...entry, settings: normalizeEdits(entry.settings) })),
     snapshots: record.snapshots?.map(snapshot => ({ ...snapshot, settings: normalizeEdits(snapshot.settings) })),
+    ...(record.beforeSettings !== undefined ? { beforeSettings: normalizeEdits(record.beforeSettings) } : {}),
     url: record.previewBlob ? URL.createObjectURL(record.previewBlob) : record.blob ? URL.createObjectURL(record.blob) : record.source,
   };
 }

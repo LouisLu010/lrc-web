@@ -87,8 +87,8 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .navigator-fit { font-size: 10px; color: #aaaab4; }
 .navigator-preview { width: 100%; aspect-ratio: 1.5; background: #18181a; display: flex; align-items: center; justify-content: center; color: #55555d; overflow: hidden; }
 .navigator-preview canvas { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
-.navigator-caption { display: flex; justify-content: space-between; gap: 5px; padding-top: 10px; color: #777780; font-size: 9px; font-variant-numeric: tabular-nums; }
-.navigator-caption > span:first-child { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.navigator-caption { display: flex; justify-content: space-between; gap: 5px; padding-top: 10px; color: #777780; font-size: 9px; line-height: 14px; font-variant-numeric: tabular-nums; }
+.navigator-caption > span:first-child { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .navigator-caption > span:last-child { white-space: nowrap; }
 .catalog-row { min-height: 29px; display: flex; align-items: center; width: calc(100% + 16px); margin-left: -8px; padding: 0 8px; gap: 9px; color: #b1b1bb; text-align: left; font-size: 12px; border-radius: 3px; }
 .catalog-row.active { background: #82b6e712; color: #c1d8ee; }
@@ -138,8 +138,8 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .rating.small { gap: 2px; }
 .rating.small button { padding: 1px; }
 .comparison { display: flex; gap: 18px; align-items: center; width: 100%; height: 100%; }
-.comparison > div { width: 50%; position: relative; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 14px; }
-.comparison canvas { max-width: 100%; max-height: calc(100% - 40px); width: 100%; height: auto; object-fit: contain; }
+.comparison > div { width: 50%; height: 100%; position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+.comparison canvas { max-width: 100%; max-height: calc(100% - 40px); min-height: 0; width: auto; height: auto; object-fit: contain; }
 .comparison-label { font-size: 10px; color: #9797a3; letter-spacing: 2px; }
 .crop-mode .image-positioner { cursor: crosshair; touch-action: none; }
 .crop-outline { position: absolute; pointer-events: none; border: 1px solid #eeeeeeb0; box-shadow: 0 0 0 2000px #0006; overflow: visible; }

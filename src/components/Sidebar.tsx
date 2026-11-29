@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useState } from 'react';
 import { BookImage, ChevronRight, Folder, FolderOpen, Grid2X2, Flag, Star, Plus, History, Check, Sparkles } from 'lucide-react';
 import type { Album, Photo, Preset } from '../types';
 import { PRESETS } from '../lib/defaults';
@@ -25,6 +26,9 @@ interface Props {
   onDeleteSnapshot: (id: string) => void;
   onRenameSnapshot: (photoId: string, snapshotId: string, name: string) => boolean;
   onUpdateSnapshot: (photoId: string, snapshotId: string) => boolean;
+  onSetSnapshotAsBefore: (photoId: string, snapshotId: string) => boolean;
+  onResetBeforeSettings: (photoId: string) => boolean;
+  previewEnabled: boolean;
   presets: Preset[];
   canWrite: boolean;
   onSavePreset: (preset: Preset) => boolean;
@@ -35,12 +39,19 @@ interface Props {
   onDeleteSmartCollection: (id: string) => void;
 }
 
-export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
+export function Sidebar({ photos, photo, albums, collection, onCollection, onAlbum, onPreset, onHistory, onImport, onExport, canExport, onCreateCopy, onCreateSnapshot, onRestoreSnapshot, onDeleteSnapshot, onRenameSnapshot, onUpdateSnapshot, onSetSnapshotAsBefore, onResetBeforeSettings, previewEnabled, presets, canWrite, onSavePreset, onDeletePreset, onImportPresets, onCreateSmartCollection, onEditSmartCollection, onDeleteSmartCollection }: Props) {
+  const [preview, setPreview] = useState<{ photoId: string; snapshotId: string } | null>(null);
+  const previewSnapshot = previewEnabled && preview?.photoId === photo?.id ? photo?.snapshots?.find(snapshot => snapshot.id === preview?.snapshotId) : undefined;
+  const onPreviewSnapshot = useCallback((photoId: string, snapshotId: string | null) => {
+    if (snapshotId && !previewEnabled) return;
+    setPreview(current => snapshotId ? { photoId, snapshotId } : current?.photoId === photoId ? null : current);
+  }, [previewEnabled]);
+  useEffect(() => { if (preview && !previewSnapshot) setPreview(null); }, [preview, previewSnapshot]);
   return <aside className="sidebar" aria-label="目录与预设">
     <div className="sidebar-scroll">
       <Panel title="导航器" action={<span className="navigator-fit">适合</span>}>
-        <div className="navigator-preview">{photo ? <PhotoCanvas photo={photo} maxDimension={320} /> : <BookImage size={35} strokeWidth={1} />}</div>
-        <div className="navigator-caption"><span>{photo?.name ?? '尚未选择照片'}</span>{photo && <span>{photo.width} × {photo.height}</span>}</div>
+        <div className="navigator-preview" aria-label={previewSnapshot ? `快照预览：${previewSnapshot.name}` : '当前照片预览'}>{photo ? <PhotoCanvas key={`${photo.id}:${previewSnapshot?.id ?? 'current'}`} photo={photo} edits={previewSnapshot?.settings} maxDimension={320} /> : <BookImage size={35} strokeWidth={1} />}</div>
+        <div className="navigator-caption"><span title={previewSnapshot ? `快照：${previewSnapshot.name}` : photo?.name}>{previewSnapshot ? `快照：${previewSnapshot.name}` : photo?.name ?? '尚未选择照片'}</span>{photo && <span>{photo.width} × {photo.height}</span>}</div>
       </Panel>
       <Panel title="目录">
         <button className={`catalog-row ${collection === 'all' ? 'active' : ''}`} onClick={() => onCollection('all')}><Grid2X2 size={14} /><span>所有照片</span><small>{photos.length}</small></button>
@@ -57,7 +68,7 @@ export function Sidebar({ photos, photo, albums, collection, onCollection, onAlb
         {PRESETS.map((preset, index) => <button className="preset-row" key={preset.id} onClick={() => onPreset(preset)} disabled={!photo}><span className={`preset-swatch swatch-${index}`} /><span>{preset.name}</span><ChevronRight size={12} /></button>)}
       </Panel>
       <UserPresetsPanel presets={presets} photo={photo} onApply={onPreset} onSave={onSavePreset} onDelete={onDeletePreset} onImport={onImportPresets} canWrite={canWrite} />
-      <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} onRenameSnapshot={onRenameSnapshot} onUpdateSnapshot={onUpdateSnapshot} canWrite={canWrite} />
+      <PhotoVersionsPanel photo={photo} onCreateCopy={onCreateCopy} onCreateSnapshot={onCreateSnapshot} onRestoreSnapshot={onRestoreSnapshot} onDeleteSnapshot={onDeleteSnapshot} onRenameSnapshot={onRenameSnapshot} onUpdateSnapshot={onUpdateSnapshot} onSetSnapshotAsBefore={onSetSnapshotAsBefore} onResetBeforeSettings={onResetBeforeSettings} onPreviewSnapshot={onPreviewSnapshot} canWrite={canWrite} />
       <Panel title="历史记录" defaultOpen={false} action={<History size={13} className="muted" />}>
         {photo ? photo.history.map((entry, index) => <button key={entry.id} className={`history-row ${photo.historyIndex === index ? 'active' : ''} ${index > photo.historyIndex ? 'future' : ''}`} onClick={() => onHistory(index)}><span>{photo.historyIndex === index ? <Check size={12} /> : <span className="history-dot" />}</span><span>{entry.label}</span><small>{new Date(entry.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</small></button>).reverse() : <p className="panel-note">调整历史会显示在这里。</p>}
       </Panel>
