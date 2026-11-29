@@ -2,6 +2,7 @@ import type { EditSettings } from '../types';
 import { defaultEdits, normalizeEdits, HSL_CHANNELS } from './defaults';
 import { MAX_CURVE_POINTS, RGB_CURVE_CHANNELS } from './tone-curves';
 import { DETAIL_RANGES, type DetailSettings } from './detail';
+import { PARAMETRIC_REGIONS, PARAMETRIC_SPLITS } from './parametric-curve';
 
 type JsonObject = Record<string, unknown>;
 function invalid(message = 'Invalid catalog archive.'): never { throw new Error(message); }
@@ -58,6 +59,13 @@ export function validateArchiveEdits(value: unknown): EditSettings {
     const points = array(record.curve, 256);
     if (points.length < 2) invalid();
     points.forEach(point);
+  }
+  if (record.parametricCurve !== undefined) {
+    const curve = object(record.parametricCurve);
+    if (Object.keys(curve).some(key => !Object.hasOwn(defaults.parametricCurve, key))) invalid();
+    for (const key of PARAMETRIC_REGIONS) if (key in curve) number(curve[key], -100, 100);
+    const splits = PARAMETRIC_SPLITS.map(key => key in curve ? number(curve[key], 1, 99) : defaults.parametricCurve[key]);
+    if (splits[1] - splits[0] < 1 - 1e-9 || splits[2] - splits[1] < 1 - 1e-9) invalid();
   }
   if (record.channelCurves !== undefined) {
     const curves = object(record.channelCurves);

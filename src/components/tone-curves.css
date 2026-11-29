@@ -1,4 +1,6 @@
 .curve-channel-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin-bottom: 12px; }
+.curve-mode-switch { display: flex; margin-bottom: 12px; }
+.curve-mode-switch button { flex: 1; min-height: 30px; }
 .curve-channel-tabs button { display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 30px; border: 1px solid transparent; border-radius: 4px; font-size: 10px; color: #aaaab5; position: relative; }
 .curve-channel-tabs button[aria-pressed="true"] { background: #35353e; color: #f1f1f6; border-color: #51515e; }
 .curve-channel-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }

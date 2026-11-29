@@ -6,6 +6,7 @@ import { formatBytes } from '../lib/library';
 import { Histogram } from './Histogram';
 import { Panel, Rating, Slider } from './Controls';
 import { ToneCurve } from './ToneCurve';
+import { ParametricCurve } from './ParametricCurve';
 import { ColorGradingPanel } from './ColorGradingPanel';
 import { TransformPanel } from './TransformPanel';
 import { RetouchPanel } from './RetouchPanel';
@@ -51,6 +52,7 @@ interface Props {
 
 export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
+  const [curveMode, setCurveMode] = useState<'point' | 'parametric'>('point');
   const edits = photo?.edits ?? defaultEdits();
   const editNumber = (key: keyof EditSettings, label: string) => (value: number) => onEdit({ [key]: value }, label);
   const detail = { ...defaultDetailSettings(), ...edits.detail };
@@ -101,7 +103,14 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <Slider label="饱和度" value={edits.saturation} onChange={editNumber('saturation', '饱和度')} />
         </Panel>
         {!library && <>
-          <Panel title="色调曲线" defaultOpen={false}><ToneCurve key={photo.id} points={edits.curve} channels={edits.channelCurves} onChange={(channel, points, gesture) => onEdit(channel === 'rgb' ? { curve: points } : { channelCurves: { ...edits.channelCurves, [channel]: points } }, `${gesture ? '绘制曲线' : '色调曲线'}：${channel === 'rgb' ? 'RGB' : channel === 'red' ? '红色' : channel === 'green' ? '绿色' : '蓝色'}`)} /></Panel>
+          <Panel title="色调曲线" defaultOpen={false}>
+            <div className="curve-mode-switch segmented" role="group" aria-label="曲线模式">
+              <button type="button" aria-label="点曲线模式" aria-pressed={curveMode === 'point'} className={curveMode === 'point' ? 'active' : ''} onClick={() => setCurveMode('point')}>点曲线</button>
+              <button type="button" aria-label="参数曲线模式" aria-pressed={curveMode === 'parametric'} className={curveMode === 'parametric' ? 'active' : ''} onClick={() => setCurveMode('parametric')}>参数曲线</button>
+            </div>
+            {curveMode === 'point' ? <ToneCurve key={photo.id} points={edits.curve} channels={edits.channelCurves} onChange={(channel, points, gesture) => onEdit(channel === 'rgb' ? { curve: points } : { channelCurves: { ...edits.channelCurves, [channel]: points } }, `${gesture ? '绘制曲线' : '色调曲线'}：${channel === 'rgb' ? 'RGB' : channel === 'red' ? '红色' : channel === 'green' ? '绿色' : '蓝色'}`)} /> :
+              <ParametricCurve key={photo.id} settings={edits.parametricCurve} onChange={(parametricCurve, gesture, label) => onEdit({ parametricCurve }, gesture ? '绘制参数曲线' : label ?? '参数曲线')} />}
+          </Panel>
           <Panel title="颜色混合器 · HSL" defaultOpen={false}>
             <div className="hsl-channels">{HSL_CHANNELS.map((channel, index) => <button key={channel} className={channel === hslChannel ? 'selected' : ''} style={{ background: CHANNEL_COLORS[index] }} aria-label={`${CHANNEL_NAMES[index]}色通道`} title={`${CHANNEL_NAMES[index]}色`} onClick={() => setHslChannel(channel)} />)}</div>
             {(['hue', 'saturation', 'luminance'] as const).map((key, index) => <Slider key={key} label={['分色色相', '分色饱和度', '分色明亮度'][index]} value={edits.hsl[hslChannel][key]} onChange={(value) => onEdit({ hsl: { ...edits.hsl, [hslChannel]: { ...edits.hsl[hslChannel], [key]: value } } }, '颜色混合器')} />)}

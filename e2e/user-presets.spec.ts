@@ -152,5 +152,6 @@ test('手机可保存和管理预设，空名称或空参数组不可提交，�
   await page.screenshot({ path: '/tmp/lrc-qa/user-presets-mobile-panel.png' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   const output = await exportPresets(page);
-  expect(Object.keys(output.json.presets[0].settings).sort()).toEqual(['channelCurves', 'curve']);
+  expect(Object.keys(output.json.presets[0].settings).sort()).toEqual(['channelCurves', 'curve', 'parametricCurve']);
+  expect(output.json.presets[0].settings.parametricCurve).toEqual({ shadows: 0, darks: 0, lights: 0, highlights: 0, shadowSplit: 25, midtoneSplit: 50, highlightSplit: 75 });
 });

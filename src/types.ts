@@ -4,6 +4,7 @@ import type { RetouchStroke } from './lib/retouch';
 import type { MaskBrushSettings, MaskBrushStroke } from './lib/local-masks';
 import type { SmartCollectionDefinition } from './lib/smart-collections';
 import type { DetailSettings } from './lib/detail';
+import type { ParametricCurve } from './lib/parametric-curve';
 
 export type Module = 'library' | 'develop' | 'book' | 'slideshow' | 'print' | 'web';
 export type ColorLabel = 'none' | 'red' | 'yellow' | 'green' | 'blue' | 'purple';
@@ -55,6 +56,7 @@ export interface EditSettings {
   flipHorizontal: boolean;
   crop: Crop | null;
   curve: CurvePoint[];
+  parametricCurve: ParametricCurve;
   channelCurves: Record<'red' | 'green' | 'blue', CurvePoint[]>;
   hsl: Record<HslChannel, HslAdjustment>;
   masks: LocalMask[];

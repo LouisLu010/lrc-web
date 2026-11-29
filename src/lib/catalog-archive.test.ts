@@ -71,6 +71,23 @@ describe('complete catalog archives', () => {
     merged.presets![0].settings.channelCurves!.red[0].y = 0.1;
     expect(restored.presets![0].settings.channelCurves!.red[0].y).toBe(0);
   });
+  it('round trips parametric curves across edits, history, snapshots and presets', async () => {
+    const original = photo();
+    const parametricCurve = { ...defaultEdits().parametricCurve, shadows: 35, lights: -25, shadowSplit: 18, highlightSplit: 82 };
+    original.edits.parametricCurve = parametricCurve;
+    original.history.push({ id: 'curve-history', label: 'Curve', timestamp: 10, settings: structuredClone(original.edits) }); original.historyIndex = 1;
+    original.snapshots = [{ id: 'curve-snapshot', name: 'Curve', createdAt: 11, settings: structuredClone(original.edits) }];
+    const presets = [{ id: 'regions', name: 'Regions', group: 'Curves', settings: { parametricCurve } }];
+    const archive = await createCatalogArchive([original], [], presets);
+    const restored = await readCatalogArchive(archive);
+    expect(restored.photos[0].edits.parametricCurve).toEqual(parametricCurve);
+    expect(restored.photos[0].history[1].settings.parametricCurve).toEqual(parametricCurve);
+    expect(restored.photos[0].snapshots![0].settings.parametricCurve).toEqual(parametricCurve);
+    expect(restored.presets).toEqual(presets);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.photos[0].edits.parametricCurve.midtoneSplit = 5; }))).rejects.toThrow();
+    restored.photos[0].edits.parametricCurve.shadows = 0;
+    expect(restored.photos[0].history[1].settings.parametricCurve.shadows).toBe(35);
+  });
   it('loads older backups that predate user presets and rejects malformed new catalog fields', async () => {
     const archive = await createCatalogArchive([photo()], [album]);
     expect((await readCatalogArchive(await changeArchive(archive, manifest => { delete manifest.presets; }))).presets).toEqual([]);

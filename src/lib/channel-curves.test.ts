@@ -47,7 +47,7 @@ describe('independent RGB channel curves', () => {
   it('copies the master and channel curves as one isolated parameter group', () => {
     const settings = defaultEdits(); settings.channelCurves.blue[2].y = 0.8;
     const patch = selectEditSettings(settings, ['curve']);
-    expect(Object.keys(patch).sort()).toEqual(['channelCurves', 'curve']);
+    expect(Object.keys(patch).sort()).toEqual(['channelCurves', 'curve', 'parametricCurve']);
     expect(patch.channelCurves).toEqual(settings.channelCurves);
     patch.channelCurves!.blue[2].y = 0.1;
     expect(settings.channelCurves.blue[2].y).toBe(0.8);

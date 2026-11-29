@@ -5,6 +5,7 @@ import { applyRetouches } from './retouch';
 import { createMaskSampler, createOriginalMaskMapping, createOutputMaskMapping, type MaskGeometry } from './local-masks';
 import { isNeutralCurve } from './tone-curves';
 import { applyNoiseReduction, applySharpening, hasNoiseReduction } from './detail';
+import { isNeutralParametricCurve, parametricCurveLookup } from './parametric-curve';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -174,6 +175,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const adjustments = [edits.exposure, edits.contrast, edits.highlights, edits.shadows, edits.whites, edits.blacks,
     edits.temperature, edits.tint, edits.vibrance, edits.saturation, edits.clarity, edits.dehaze, edits.sharpness, edits.vignette, edits.grain];
   const curveIsNeutral = isNeutralCurve(edits.curve);
+  const parametric = isNeutralParametricCurve(edits.parametricCurve) ? null : parametricCurveLookup(edits.parametricCurve);
   const redCurve = isNeutralCurve(edits.channelCurves?.red) ? null : curveLookup(edits.channelCurves.red);
   const greenCurve = isNeutralCurve(edits.channelCurves?.green) ? null : curveLookup(edits.channelCurves.green);
   const blueCurve = isNeutralCurve(edits.channelCurves?.blue) ? null : curveLookup(edits.channelCurves.blue);
@@ -181,7 +183,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   const masksAreNeutral = edits.masks.every((mask) => mask.enabled === false || (!mask.exposure && !mask.temperature && !mask.saturation));
   const grading = createColorGradingLookup(edits.colorGrading);
   const graded: [number, number, number] = [0, 0, 0];
-  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && !redCurve && !greenCurve && !blueCurve && hslIsNeutral && masksAreNeutral && !grading) {
+  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && !parametric && !redCurve && !greenCurve && !blueCurve && hslIsNeutral && masksAreNeutral && !grading) {
     output.set(source);
     return output;
   }
@@ -243,6 +245,7 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
       const gain = 1 + dehaze * 0.3;
       r = (r - hazeFloor) * gain; g = (g - hazeFloor) * gain; b = (b - hazeFloor) * gain;
     }
+    if (parametric) { r = throughCurve(r, parametric); g = throughCurve(g, parametric); b = throughCurve(b, parametric); }
     if (curves) { r = throughCurve(r, curves); g = throughCurve(g, curves); b = throughCurve(b, curves); }
     else { r = clamp(r); g = clamp(g); b = clamp(b); }
     if (colorTable) {
