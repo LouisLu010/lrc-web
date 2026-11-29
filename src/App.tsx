@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
 import { AlertCircle, Check, ChevronDown, Database, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
-import type { EditSettings, HistogramData, Module, PhotoRecord } from './types';
+import type { Album, EditSettings, HistogramData, Module, PhotoRecord } from './types';
 import { useCatalog } from './hooks/useCatalog';
 import { applyPhotoEdits } from './lib/catalog';
 import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
@@ -17,6 +17,7 @@ import { AlbumDialog, ExportDialog, HelpDialog, ImportDialog } from './component
 import { Modal } from './components/Controls';
 import { CatalogDialog } from './components/CatalogDialog';
 import { EditTransferDialog } from './components/EditTransferDialog';
+import { SmartCollectionDialog } from './components/SmartCollectionDialog';
 import './styles.css';
 
 const MODULES: { id: Module; name: string }[] = [
@@ -41,7 +42,8 @@ export default function App() {
   const [retouchId, setRetouchId] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
   const [clipboard, setClipboard] = useState<Partial<EditSettings> | null>(null);
-  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | null>(null);
+  const [dialog, setDialog] = useState<'import' | 'export' | 'album' | 'help' | 'delete' | 'catalog' | 'copy' | 'sync' | 'smart' | 'deleteSmart' | null>(null);
+  const [editingSmartAlbum, setEditingSmartAlbum] = useState<Album | null>(null);
   const [toast, setToast] = useState('');
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [inspectorHidden, setInspectorHidden] = useState(false);
@@ -50,7 +52,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [publicationScope, setPublicationScope] = useState<'collection' | 'selected'>('collection');
 
-  const filteredPhotos = useMemo(() => filterPhotos(photos, filter), [photos, filter]);
+  const filteredPhotos = useMemo(() => filterPhotos(photos, filter, catalog.albums), [photos, filter, catalog.albums]);
   const effectiveIds = useMemo(() => { const visibleIds = new Set(filteredPhotos.map(photo => photo.id)); const ids = selectedIds.filter(id => visibleIds.has(id)); return ids.length ? ids : selectedId && visibleIds.has(selectedId) ? [selectedId] : []; }, [filteredPhotos, selectedIds, selectedId]);
   const selectedPhotos = useMemo(() => photos.filter(photo => effectiveIds.includes(photo.id)), [photos, effectiveIds]);
   const collectionName = filter.collection === 'all' ? '所有照片' : filter.collection === 'picked' ? '已标记照片' : filter.collection === 'rated' ? '精选照片' : catalog.albums.find(album => album.id === filter.collection)?.name ?? '当前集合';
@@ -82,7 +84,7 @@ export default function App() {
     setSelectedId(id);
   };
   const navigatePhoto = (direction: number) => { if (!filteredPhotos.length) return; const index = filteredPhotos.findIndex(photo => photo.id === selectedId); handleSelect(filteredPhotos[(index + direction + filteredPhotos.length) % filteredPhotos.length].id); };
-  const updateFilter = (patch: Partial<LibraryFilter>) => { const next = { ...filter, ...patch }; setFilter(next); const filtered = filterPhotos(photos, next); const visibleIds = new Set(filtered.map(photo => photo.id)); setSelectedIds(ids => ids.filter(id => visibleIds.has(id))); if (!filtered.some(photo => photo.id === selectedId)) { setSelectedId(filtered[0]?.id ?? null); setSelectedIds(filtered[0] ? [filtered[0].id] : []); } };
+  const updateFilter = (patch: Partial<LibraryFilter>) => { const next = { ...filter, ...patch }; setFilter(next); const filtered = filterPhotos(photos, next, catalog.albums); const visibleIds = new Set(filtered.map(photo => photo.id)); setSelectedIds(ids => ids.filter(id => visibleIds.has(id))); if (!filtered.some(photo => photo.id === selectedId)) { setSelectedId(filtered[0]?.id ?? null); setSelectedIds(filtered[0] ? [filtered[0].id] : []); } };
   const updateMetadata = (patch: Partial<PhotoRecord>) => { if (activePhoto) catalog.updatePhoto(activePhoto.id, patch); };
   const copySettings = () => { if (activePhoto) setDialog('copy'); };
   const pasteSettings = () => { if (clipboard && activePhoto) { catalog.updateEdits(structuredClone(clipboard), '粘贴调整设置'); notify('已应用复制的调整设置'); } };
@@ -165,6 +167,10 @@ export default function App() {
     <div className={`workspace ${sidebarHidden ? 'sidebar-hidden' : ''} ${inspectorHidden && !isPublication ? 'inspector-hidden' : ''}`}>
       <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={(preset) => { catalog.updateEdits(preset.settings, `预设：${preset.name}`); setModule('develop'); setTool('adjust'); notify(`已应用「${preset.name}」`); }} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
         onCreateCopy={createVirtualCopy} onCreateSnapshot={catalog.createSnapshot} onRestoreSnapshot={catalog.restoreSnapshot} onDeleteSnapshot={catalog.deleteSnapshot}
+        presets={catalog.presets} canWrite={catalog.canWrite && !busy} onSavePreset={catalog.savePreset} onDeletePreset={catalog.removePreset} onImportPresets={catalog.importPresets}
+        onCreateSmartCollection={() => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(null); setDialog('smart'); } }}
+        onEditSmartCollection={album => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(album); setDialog('smart'); } }}
+        onDeleteSmartCollection={id => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(catalog.albums.find(album => album.id === id) ?? null); setDialog('deleteSmart'); } }}
       />
       {module === 'library' ? <LibraryWorkspace
         photos={filteredPhotos} selectedIds={effectiveIds} activeId={selectedId}
@@ -202,9 +208,18 @@ export default function App() {
     <div className="app-statusbar"><span>CLASSIC <span className="muted">/ WEB 暗房</span></span><span className="status-privacy">照片在本地 · 创作由你掌控</span><span>{photos.length} 张照片<span className="muted"> · sRGB</span></span></div>
     {dialog === 'import' && <ImportDialog busy={busy} onClose={() => setDialog(null)} onFiles={(files) => void importFiles(files)} />}
     {dialog === 'export' && <ExportDialog selected={selectedPhotos} allPhotos={filteredPhotos} onClose={() => setDialog(null)} onDone={notify} />}
-    {dialog === 'album' && <AlbumDialog albums={catalog.albums} count={effectiveIds.length} onClose={() => setDialog(null)} onCreate={(name, include) => { const album = catalog.createAlbum(name); if (!album) return; if (include) catalog.addToAlbum(effectiveIds, album.id); setDialog(null); notify(`已创建收藏夹「${album.name}」`); }} onAdd={(id) => { catalog.addToAlbum(effectiveIds, id); setDialog(null); notify('已添加到收藏夹'); }} />}
+    {dialog === 'album' && <AlbumDialog albums={catalog.albums.filter(album => !('smart' in album))} count={effectiveIds.length} onClose={() => setDialog(null)} onCreate={(name, include) => { const album = catalog.createAlbum(name); if (!album) return; if (include) catalog.addToAlbum(effectiveIds, album.id); setDialog(null); notify(`已创建收藏夹「${album.name}」`); }} onAdd={(id) => { catalog.addToAlbum(effectiveIds, id); setDialog(null); notify('已添加到收藏夹'); }} />}
+    {dialog === 'smart' && <SmartCollectionDialog photos={photos} album={editingSmartAlbum} onClose={() => setDialog(null)} onSave={(name, definition) => {
+      const album = catalog.saveSmartCollection(name, definition, editingSmartAlbum?.id);
+      if (!album) return false;
+      const nextFilter = { ...INITIAL_FILTER, collection: album.id };
+      const matching = filterPhotos(photos, nextFilter, [...catalog.albums.filter(item => item.id !== album.id), album]);
+      setFilter(nextFilter); setSelectedId(matching[0]?.id ?? null); setSelectedIds(matching[0] ? [matching[0].id] : []); setModule('library');
+      notify(`已保存智能收藏夹「${album.name}」`); return true;
+    }} />}
+    {dialog === 'deleteSmart' && editingSmartAlbum && <Modal title="删除智能收藏夹" onClose={() => setDialog(null)}><div className="modal-body"><p>删除智能收藏夹「{editingSmartAlbum.name}」及其规则？目录中的照片和调整会保留。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { if (catalog.removeSmartCollection(editingSmartAlbum.id)) { if (filter.collection === editingSmartAlbum.id) updateFilter(INITIAL_FILTER); setDialog(null); notify('已删除智能收藏夹'); } }}>确认删除智能收藏夹</button></footer></Modal>}
     {dialog === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
-    {dialog === 'catalog' && <CatalogDialog photoCount={photos.length} albumCount={catalog.albums.length} onBackup={catalog.backupCatalog} onRestore={async file => { const result = await catalog.restoreCatalog(file); setFilter(INITIAL_FILTER); setSelectedIds([]); notify(`已恢复 ${result.photos} 张照片和 ${result.albums} 个收藏夹`); return result; }} onClose={() => setDialog(null)} />}
+    {dialog === 'catalog' && <CatalogDialog photoCount={photos.length} albumCount={catalog.albums.length} presetCount={catalog.presets.length} onBackup={catalog.backupCatalog} onRestore={async file => { const result = await catalog.restoreCatalog(file); setFilter(INITIAL_FILTER); setSelectedIds([]); notify(`已恢复 ${result.photos} 张照片和 ${result.albums} 个收藏夹${result.presets ? `、${result.presets} 个预设` : ''}`); return result; }} onClose={() => setDialog(null)} />}
     {(dialog === 'copy' || dialog === 'sync') && activePhoto && <EditTransferDialog mode={dialog} sourceName={activePhoto.copyName ? `${activePhoto.name} · ${activePhoto.copyName}` : activePhoto.name} targetCount={effectiveIds.length - 1} onApply={transferSettings} onClose={() => setDialog(null)} />}
     {dialog === 'delete' && <Modal title="从目录中移除照片" onClose={() => setDialog(null)}><div className="modal-body"><p>将从浏览器目录中移除所选的 {effectiveIds.length} 张照片及其编辑记录。</p><p className="muted">你设备上的源文件不会被删除。尚未导出的调整将在移除后丢失。</p></div><footer className="modal-footer"><button className="button" onClick={() => setDialog(null)}>取消</button><button className="button danger" onClick={() => { void catalog.removePhotos(effectiveIds).then((removed) => { if (!removed) return; setSelectedIds([]); setDialog(null); notify('已从目录中移除照片'); }); }}>移除 {effectiveIds.length} 张照片</button></footer></Modal>}
     {toast && <div className="toast" role="status"><Check size={15} />{toast}</div>}

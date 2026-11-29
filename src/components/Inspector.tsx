@@ -98,7 +98,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <Slider label="饱和度" value={edits.saturation} onChange={editNumber('saturation', '饱和度')} />
         </Panel>
         {!library && <>
-          <Panel title="色调曲线" defaultOpen={false}><ToneCurve points={edits.curve} onChange={(curve) => onEdit({ curve }, '色调曲线')} /></Panel>
+          <Panel title="色调曲线" defaultOpen={false}><ToneCurve key={photo.id} points={edits.curve} channels={edits.channelCurves} onChange={(channel, points, gesture) => onEdit(channel === 'rgb' ? { curve: points } : { channelCurves: { ...edits.channelCurves, [channel]: points } }, `${gesture ? '绘制曲线' : '色调曲线'}：${channel === 'rgb' ? 'RGB' : channel === 'red' ? '红色' : channel === 'green' ? '绿色' : '蓝色'}`)} /></Panel>
           <Panel title="颜色混合器 · HSL" defaultOpen={false}>
             <div className="hsl-channels">{HSL_CHANNELS.map((channel, index) => <button key={channel} className={channel === hslChannel ? 'selected' : ''} style={{ background: CHANNEL_COLORS[index] }} aria-label={`${CHANNEL_NAMES[index]}色通道`} title={`${CHANNEL_NAMES[index]}色`} onClick={() => setHslChannel(channel)} />)}</div>
             {(['hue', 'saturation', 'luminance'] as const).map((key, index) => <Slider key={key} label={['分色色相', '分色饱和度', '分色明亮度'][index]} value={edits.hsl[hslChannel][key]} onChange={(value) => onEdit({ hsl: { ...edits.hsl, [hslChannel]: { ...edits.hsl[hslChannel], [key]: value } } }, '颜色混合器')} />)}

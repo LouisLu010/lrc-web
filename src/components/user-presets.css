@@ -1,0 +1,18 @@
+.user-preset-create { width: 100%; justify-content: center; }
+.user-preset-file-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.user-preset-file-actions > button { flex: 1; justify-content: center; min-width: 92px; }
+.user-preset-file { display: none; }
+.user-preset-search { width: 100%; min-width: 0; margin-bottom: 8px; }
+.user-preset-group h4 { margin: 12px 0 4px; font-size: 10px; font-weight: 500; color: #99999f; overflow-wrap: anywhere; }
+.user-preset-row { display: flex; align-items: center; gap: 3px; min-height: 36px; border-bottom: 1px solid #303034; }
+.user-preset-apply { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; padding: 9px 0; text-align: left; }
+.user-preset-apply > svg { flex-shrink: 0; }
+.user-preset-apply > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.user-preset-apply:hover { color: #b7d6ef; }
+.user-preset-row-actions { display: flex; flex-shrink: 0; }
+.user-preset-row-actions .icon-button { width: 23px; min-width: 23px; }
+.user-presets .inline-error, .user-presets .panel-note, .user-preset-confirm { overflow-wrap: anywhere; }
+.preset-editor .field { margin-bottom: 14px; }
+.preset-editor-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; margin: 22px 0; }
+.preset-editor-groups .checkbox-field { margin: 0; min-width: 0; }
+@media (max-width: 480px) { .preset-editor-groups { grid-template-columns: 1fr; gap: 12px; } .user-preset-row-actions .icon-button { min-width: 30px; width: 30px; } }

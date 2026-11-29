@@ -1,0 +1,15 @@
+.curve-channel-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin-bottom: 12px; }
+.curve-channel-tabs button { display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 30px; border: 1px solid transparent; border-radius: 4px; font-size: 10px; color: #aaaab5; position: relative; }
+.curve-channel-tabs button[aria-pressed="true"] { background: #35353e; color: #f1f1f6; border-color: #51515e; }
+.curve-channel-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.curve-adjusted-dot { position: absolute; right: 3px; top: 3px; width: 3px; height: 3px; border-radius: 50%; background: #d1d7df; }
+.tone-curve > svg:focus-visible { outline: 2px solid #97bfe8; outline-offset: 3px; }
+.tone-curve > svg circle { cursor: move; }
+.tone-curve circle:focus-visible { outline: none; stroke: #a8cfff; stroke-width: 3px; }
+.curve-point-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 14px; }
+.curve-point-actions label { display: flex; align-items: center; gap: 6px; flex: 1; font-size: 10px; color: #aaaab6; }
+.curve-point-actions select { width: 44px; padding: 5px; background: #242429; color: #ddd; border: 1px solid #45454e; border-radius: 3px; }
+.curve-point-actions .button { padding: 6px 8px; font-size: 10px; }
+.curve-hint, .curve-endpoint { font-size: 9px; color: #92929f; line-height: 1.6; margin: 8px 0 0; }
+.curve-endpoint { margin: 4px 0 14px; }
+@media (max-width: 780px) { .curve-channel-tabs button { min-height: 36px; } .curve-point-actions .button { min-height: 34px; } }

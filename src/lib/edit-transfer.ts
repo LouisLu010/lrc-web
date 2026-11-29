@@ -4,7 +4,7 @@ export const EDIT_GROUPS = [
   { id: 'whiteBalance', label: '白平衡', keys: ['temperature', 'tint'] },
   { id: 'tone', label: '基本色调', keys: ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] },
   { id: 'presence', label: '质感与饱和度', keys: ['clarity', 'dehaze', 'vibrance', 'saturation'] },
-  { id: 'curve', label: '色调曲线', keys: ['curve'] },
+  { id: 'curve', label: '色调曲线', keys: ['curve', 'channelCurves'] },
   { id: 'color', label: '颜色混合器与黑白', keys: ['hsl', 'monochrome'] },
   { id: 'grading', label: '色彩分级', keys: ['colorGrading'] },
   { id: 'detail', label: '细节', keys: ['sharpness'] },

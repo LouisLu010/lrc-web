@@ -20,7 +20,8 @@
   </spec-entry>
   <spec-entry category="arch" keywords="library,collections,metadata" date="2026-11-29" source="src/lib/library.ts:1;src/components/LibraryWorkspace.tsx:1">
     <requirement>评级标记、颜色、关键字层级、元数据批量管理、收藏夹集合、智能收藏夹、堆叠、视频与人物整理。</requirement>
-    <status>partial：基础筛选与收藏夹；仍缺智能规则、集合层级、堆叠、批量元数据模板、人物识别和视频流程。</status>
+    <status>partial：基础筛选、普通收藏夹及 10 类字段的单层智能规则；仍缺嵌套条件、完整规则字段、集合层级、堆叠、批量元数据模板、人物识别和视频流程。</status>
+    <evidence>src/lib/smart-collections.test.ts；e2e/smart-collections.spec.ts，动态评级成员、日期范围、损坏规则、刷新与 ZIP 恢复。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="versions,history,snapshots" date="2026-11-29" source="src/lib/photo-versions.ts:1">
     <requirement>虚拟副本、命名快照、历史跳转、版本重命名及主版本切换。</requirement>
@@ -28,11 +29,13 @@
   </spec-entry>
   <spec-entry category="arch" keywords="develop,tone,color" date="2026-11-29" source="src/lib/image-engine.ts:1;src/lib/color-grading.ts:1">
     <requirement>基本色调、白平衡、曲线、分色、黑白混色、分级、配置文件与校准。</requirement>
-    <status>partial：常用色调、RGB 合成曲线、HSL 与分级；仍缺单独 RGB 通道曲线、参数曲线、点颜色、校准、相机配置文件与结果等同性验证。</status>
+    <status>partial：常用色调、RGB 合成与红绿蓝独立点曲线、HSL 与分级；仍缺参数曲线、点颜色、校准、相机配置文件与结果等同性验证。</status>
+    <evidence>src/lib/channel-curves.test.ts；e2e/channel-curves.spec.ts，独立通道像素、黑白染色、旧目录兼容、手势历史与导出。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="presets,sync,copy" date="2026-11-29" source="src/lib/edit-transfer.ts:1;src/lib/defaults.ts:1">
     <requirement>选择参数复制同步、自动同步、用户预设保存/组织/导入/导出、自适应预设。</requirement>
-    <status>partial：分组复制同步与内置预设；仍缺用户预设库、自动同步、XMP 预设兼容及自适应预设。</status>
+    <status>partial：分组复制同步、内置与用户预设库，支持选择参数保存、分组和本应用 JSON 导入导出；仍缺自动同步、XMP 预设兼容及自适应预设。</status>
+    <evidence>src/lib/user-presets.test.ts；e2e/user-presets.spec.ts，选择性参数保留、跨浏览器 JSON 导入与损坏拒绝；目录 ZIP 包含用户预设。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="mask,brush,range" date="2026-11-29" source="src/lib/local-masks.ts:1;https://helpx.adobe.com/lightroom-classic/help/masking.html">
     <requirement>画笔、线性/径向渐变、范围选区、加减交集、蒙版管理、全部局部调整参数与 AI 选区。</requirement>

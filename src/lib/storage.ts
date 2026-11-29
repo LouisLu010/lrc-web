@@ -1,4 +1,4 @@
-import type { Album, Photo, PhotoRecord } from '../types';
+import type { Album, Photo, PhotoRecord, Preset } from '../types';
 import { hydratePhoto } from './catalog';
 import { createSeedCatalog } from './seed';
 
@@ -7,9 +7,22 @@ const DB_VERSION = 1;
 type StoredPhoto = Omit<PhotoRecord, 'blob' | 'previewBlob'>;
 interface OriginalRecord { id: string; blob: Blob; previewBlob?: Blob }
 interface CatalogValue<T> { key: string; value: T }
-export interface CatalogChanges { upserts?: PhotoRecord[]; deleteIds?: string[]; albums?: Album[] }
+export interface CatalogChanges { upserts?: PhotoRecord[]; deleteIds?: string[]; albums?: Album[]; presets?: Preset[]; expectedRevision?: number }
+export class CatalogConflictError extends Error {
+  constructor() {
+    super('The catalog was changed in another tab. Reload before saving further changes.');
+    this.name = 'CatalogConflictError';
+  }
+}
 let connection: Promise<IDBDatabase> | undefined;
 let initialization: Promise<void> | undefined;
+
+function readRevision(record: CatalogValue<unknown> | undefined): number {
+  if (record === undefined) return 0;
+  const revision = record.value;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error('The catalog revision is invalid.');
+  return revision;
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   if (connection) return connection;
@@ -68,32 +81,50 @@ function stripRuntimePhoto(photo: PhotoRecord): StoredPhoto {
 }
 
 export async function saveCatalogChanges(changes: CatalogChanges): Promise<void> {
+  if (changes.expectedRevision !== undefined && (!Number.isSafeInteger(changes.expectedRevision) || changes.expectedRevision < 0)) throw new Error('The expected catalog revision is invalid.');
   const db = await openDatabase();
   const transaction = db.transaction(['photos', 'originals', 'catalog'], 'readwrite');
   const done = transactionDone(transaction);
   const photos = transaction.objectStore('photos');
   const originals = transaction.objectStore('originals');
-  try {
-    const deleted = new Set(changes.deleteIds ?? []);
-    for (const id of deleted) { photos.delete(id); originals.delete(id); }
-    for (const photo of changes.upserts ?? []) {
-      if (deleted.has(photo.id)) continue;
-      photos.put(stripRuntimePhoto(photo));
-      if (photo.blob) {
-        // 原图不可变，仅首次写入，调整参数不反复复制大文件。
-        const request = originals.getKey(photo.id);
-        request.onsuccess = () => { if (request.result === undefined) originals.put({ id: photo.id, blob: photo.blob, ...(photo.previewBlob ? { previewBlob: photo.previewBlob } : {}) }); };
-      }
-    }
-    const catalog = transaction.objectStore('catalog');
-    if (changes.albums !== undefined) catalog.put({ key: 'albums', value: changes.albums });
-    catalog.put({ key: 'initialized', value: true });
-  } catch (error) {
+  const catalog = transaction.objectStore('catalog');
+  let failed = false;
+  let failure: unknown;
+  const abort = (cause: unknown) => {
+    if (!failed) { failed = true; failure = cause; }
     try { transaction.abort(); } catch { /* 事务可能已由浏览器终止。 */ }
-    await done.catch(() => undefined);
-    throw error;
-  }
-  await done;
+  };
+  try {
+    // 版本检查和全部写入位于同一事务；通过检查前不发送任何修改请求。
+    const revisionRequest = catalog.get('revision') as IDBRequest<CatalogValue<unknown> | undefined>;
+    revisionRequest.onsuccess = () => {
+      try {
+        const revision = readRevision(revisionRequest.result);
+        if (changes.expectedRevision !== undefined && changes.expectedRevision !== revision) throw new CatalogConflictError();
+        if (revision === Number.MAX_SAFE_INTEGER) throw new Error('The catalog revision has reached its safe limit.');
+        const deleted = new Set(changes.deleteIds ?? []);
+        for (const id of deleted) { photos.delete(id); originals.delete(id); }
+        for (const photo of changes.upserts ?? []) {
+          if (deleted.has(photo.id)) continue;
+          photos.put(stripRuntimePhoto(photo));
+          if (photo.blob) {
+            // 原图不可变，仅首次写入，调整参数不反复复制大文件。
+            const request = originals.getKey(photo.id);
+            request.onsuccess = () => {
+              try { if (request.result === undefined) originals.put({ id: photo.id, blob: photo.blob, ...(photo.previewBlob ? { previewBlob: photo.previewBlob } : {}) }); }
+              catch (cause) { abort(cause); }
+            };
+          }
+        }
+        if (changes.albums !== undefined) catalog.put({ key: 'albums', value: changes.albums });
+        if (changes.presets !== undefined) catalog.put({ key: 'presets', value: changes.presets });
+        catalog.put({ key: 'initialized', value: true });
+        catalog.put({ key: 'revision', value: revision + 1 });
+      } catch (cause) { abort(cause); }
+    };
+  } catch (cause) { abort(cause); }
+  try { await done; }
+  catch (cause) { throw failed ? failure : cause; }
 }
 
 export async function savePhoto(photo: PhotoRecord): Promise<void> {
@@ -132,20 +163,24 @@ async function initializeCatalog(): Promise<void> {
     }
     catalog.put({ key: 'albums', value: seed.albums });
     catalog.put({ key: 'initialized', value: true });
+    catalog.put({ key: 'revision', value: 1 });
   };
   await done;
 }
 
-export async function loadCatalog(): Promise<{ photos: Photo[]; albums: Album[] }> {
+export async function loadCatalog(): Promise<{ photos: Photo[]; albums: Album[]; presets: Preset[]; revision?: number }> {
   if (!initialization) initialization = initializeCatalog().finally(() => { initialization = undefined; });
   await initialization;
   const db = await openDatabase();
   const transaction = db.transaction(['photos', 'originals', 'catalog'], 'readonly');
-  const [storedPhotos, originals, storedAlbums] = await Promise.all([
+  const [storedPhotos, originals, storedAlbums, storedPresets, storedRevision] = await Promise.all([
     requestResult(transaction.objectStore('photos').getAll() as IDBRequest<StoredPhoto[]>),
     requestResult(transaction.objectStore('originals').getAll() as IDBRequest<OriginalRecord[]>),
     requestResult(transaction.objectStore('catalog').get('albums') as IDBRequest<CatalogValue<Album[]> | undefined>),
+    requestResult(transaction.objectStore('catalog').get('presets') as IDBRequest<CatalogValue<Preset[]> | undefined>),
+    requestResult(transaction.objectStore('catalog').get('revision') as IDBRequest<CatalogValue<unknown> | undefined>),
   ]);
+  const revision = readRevision(storedRevision);
   const blobs = new Map(originals.map((original) => [original.id, original]));
   const photos = storedPhotos
     .sort((a, b) => a.importedAt - b.importedAt || a.id.localeCompare(b.id))
@@ -153,7 +188,7 @@ export async function loadCatalog(): Promise<{ photos: Photo[]; albums: Album[] 
       const original = blobs.get(photo.id);
       return hydratePhoto({ ...photo, blob: original?.blob ?? null, ...(original?.previewBlob ? { previewBlob: original.previewBlob } : {}) });
     });
-  return { photos, albums: storedAlbums?.value ?? [] };
+  return { photos, albums: storedAlbums?.value ?? [], presets: storedPresets?.value ?? [], revision };
 }
 
 export async function closeCatalog(): Promise<void> {

@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPhotoRecord, releasePhoto } from './catalog';
 import { createSeedCatalog } from './seed';
-import { CATALOG_DB_NAME, closeCatalog, deletePhoto, loadCatalog, saveAlbums, saveCatalogChanges, savePhoto } from './storage';
+import { CATALOG_DB_NAME, CatalogConflictError, closeCatalog, deletePhoto, loadCatalog, saveAlbums, saveCatalogChanges, savePhoto } from './storage';
 import type { PhotoRecord } from '../types';
 
 vi.mock('./seed', () => ({ createSeedCatalog: vi.fn() }));
@@ -17,6 +17,20 @@ function deleteDatabase(): Promise<void> {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('Database remained open'));
+  });
+}
+
+async function setStoredRevision(value: unknown): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const opening = indexedDB.open(CATALOG_DB_NAME);
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      const transaction = db.transaction('catalog', 'readwrite');
+      transaction.objectStore('catalog').put({ key: 'revision', value });
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onerror = transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
   });
 }
 
@@ -101,6 +115,7 @@ describe('local catalog persistence', () => {
     expect(results[0].photos).toHaveLength(1);
     expect(results[1].albums).toEqual([album]);
     expect(results[0].photos[0].url).not.toBe(results[1].photos[0].url);
+    expect(results.map(result => result.revision)).toEqual([1, 1]);
     results.forEach((result) => result.photos.forEach(releasePhoto));
     const again = await loadCatalog();
     expect(createSeedCatalog).toHaveBeenCalledOnce();
@@ -133,6 +148,32 @@ describe('local catalog persistence', () => {
     expect(result.albums).toEqual(albums);
     result.photos.forEach(releasePhoto);
   });
+  it('persists smart rules and partial user preset settings across restart', async () => {
+    const albums = [{ id: 'smart', name: 'Top photos', createdAt: 1000, smart: { mode: 'all' as const, rules: [{ id: 'r', field: 'rating' as const, operator: 'gte' as const, value: 4 }] } }];
+    const presets = [{ id: 'warm', name: 'Warm', group: 'Color', settings: { temperature: 20 } }];
+    await saveCatalogChanges({ upserts: [photo()], albums, presets });
+    await closeCatalog();
+    const result = await loadCatalog();
+    expect(result.albums).toEqual(albums);
+    expect(result.presets).toEqual(presets);
+    expect(result.presets[0].settings).not.toHaveProperty('exposure');
+    result.photos.forEach(releasePhoto);
+    await saveCatalogChanges({ presets: [] });
+    expect((await loadCatalog()).presets).toEqual([]);
+  });
+  it('rolls back photos, smart collections and presets together after a synchronous write failure', async () => {
+    const original = photo();
+    const presets = [{ id: 'old', name: 'Old', group: 'Color', settings: { temperature: 5 } }];
+    await saveCatalogChanges({ upserts: [original], presets });
+    const bad = { id: 'bad', name: 'Bad', createdAt: 1, smart: (() => undefined) as unknown };
+    await expect(saveCatalogChanges({ upserts: [{ ...original, rating: 5 }], albums: [bad] as never, presets: [] })).rejects.toThrow();
+    const result = await loadCatalog();
+    expect(result.photos[0].rating).toBe(0);
+    expect(result.presets).toEqual(presets);
+    expect(result.albums).toEqual([]);
+    expect(result.revision).toBe(1);
+    result.photos.forEach(releasePhoto);
+  });
   it('preserves an import arriving while the initial examples are being fetched', async () => {
     let resolveSeed: ((value: Awaited<ReturnType<typeof createSeedCatalog>>) => void) | undefined;
     vi.mocked(createSeedCatalog).mockImplementation(() => new Promise((resolve) => { resolveSeed = resolve; }));
@@ -148,5 +189,98 @@ describe('local catalog persistence', () => {
     vi.stubGlobal('indexedDB', undefined);
     await expect(savePhoto(photo())).rejects.toThrow('IndexedDB is unavailable');
     vi.unstubAllGlobals();
+  });
+});
+
+describe('catalog revision conflict protection', () => {
+  it('allows one writer per revision and preserves all committed data when another writer conflicts', async () => {
+    const original = photo('original');
+    await saveCatalogChanges({ upserts: [original] });
+    const first = await loadCatalog();
+    const second = await loadCatalog();
+    expect(first.revision).toBe(1);
+    expect(second.revision).toBe(first.revision);
+    first.photos.forEach(releasePhoto); second.photos.forEach(releasePhoto);
+    const albums = [{ id: 'smart', name: 'Top photos', createdAt: 1000, smart: { mode: 'all' as const, rules: [{ id: 'r', field: 'rating' as const, operator: 'gte' as const, value: 4 }] } }];
+    const presets = [{ id: 'warm', name: 'Warm', group: 'Color', settings: { temperature: 20 } }];
+    const results = await Promise.allSettled([
+      saveCatalogChanges({ expectedRevision: first.revision, upserts: [{ ...original, rating: 4 }, photo('winner')], albums, presets }),
+      saveCatalogChanges({ expectedRevision: second.revision, deleteIds: ['original', 'winner'], upserts: [photo('loser')], albums: [], presets: [] }),
+    ]);
+    expect(results[0].status).toBe('fulfilled');
+    expect(results[1].status).toBe('rejected');
+    expect((results[1] as PromiseRejectedResult).reason).toBeInstanceOf(CatalogConflictError);
+    await closeCatalog();
+    const stored = await loadCatalog();
+    expect(stored.revision).toBe(2);
+    expect(stored.photos.map(photo => photo.id)).toEqual(['original', 'winner']);
+    expect(stored.photos[0].rating).toBe(4);
+    expect(await stored.photos[0].blob?.text()).toBe('original pixels');
+    expect(stored.albums).toEqual(albums);
+    expect(stored.presets).toEqual(presets);
+    stored.photos.forEach(releasePhoto);
+  });
+
+  it('keeps legacy save helpers compatible and increments revisions for every successful write', async () => {
+    expect((await loadCatalog()).revision).toBe(0);
+    await savePhoto(photo());
+    await saveAlbums([{ id: 'album', name: 'Album', createdAt: 1 }]);
+    await saveCatalogChanges({ presets: [{ id: 'preset', name: 'Preset', group: 'Group', settings: { exposure: 1 } }] });
+    await deletePhoto('test');
+    const stored = await loadCatalog();
+    expect(stored.revision).toBe(4);
+    expect(stored.photos).toEqual([]);
+    expect(stored.albums[0].id).toBe('album');
+    expect(stored.presets[0].id).toBe('preset');
+    await saveCatalogChanges({ expectedRevision: 4 });
+    expect((await loadCatalog()).revision).toBe(5);
+  });
+
+  it('aborts and rejects a synchronous failure inside the asynchronous original-image callback', async () => {
+    await loadCatalog();
+    const originalPut = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function(this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (this.name === 'originals') throw new DOMException('Original bytes could not be cloned.', 'DataCloneError');
+      return key === undefined ? originalPut.call(this, value) : originalPut.call(this, value, key);
+    });
+    await expect(saveCatalogChanges({ expectedRevision: 0, upserts: [photo()], albums: [{ id: 'album', name: 'Album', createdAt: 1 }] })).rejects.toThrow('Original bytes');
+    spy.mockRestore();
+    const stored = await loadCatalog();
+    expect(stored.revision).toBe(0);
+    expect(stored.photos).toEqual([]);
+    expect(stored.albums).toEqual([]);
+    await saveCatalogChanges({ expectedRevision: 0, upserts: [photo()] });
+    const saved = await loadCatalog();
+    expect(saved.revision).toBe(1);
+    saved.photos.forEach(releasePhoto);
+  });
+
+  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects an invalid expected revision %s before writing', async expectedRevision => {
+    await expect(saveCatalogChanges({ expectedRevision, upserts: [photo()] })).rejects.toThrow('expected catalog revision');
+    const stored = await loadCatalog();
+    expect(stored.photos).toEqual([]);
+    expect(stored.revision).toBe(0);
+  });
+
+  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1', null])('rejects a corrupt stored revision %s without modifying existing data', async revision => {
+    await savePhoto(photo());
+    await setStoredRevision(revision);
+    await expect(loadCatalog()).rejects.toThrow('catalog revision');
+    await expect(saveCatalogChanges({ upserts: [photo('new')] })).rejects.toThrow('catalog revision');
+    await setStoredRevision(1);
+    const stored = await loadCatalog();
+    expect(stored.photos.map(photo => photo.id)).toEqual(['test']);
+    expect(stored.revision).toBe(1);
+    stored.photos.forEach(releasePhoto);
+  });
+
+  it('does not overflow the largest safe revision or partially apply the rejected write', async () => {
+    await savePhoto(photo());
+    await setStoredRevision(Number.MAX_SAFE_INTEGER);
+    await expect(saveCatalogChanges({ expectedRevision: Number.MAX_SAFE_INTEGER, deleteIds: ['test'], presets: [] })).rejects.toThrow('safe limit');
+    const stored = await loadCatalog();
+    expect(stored.revision).toBe(Number.MAX_SAFE_INTEGER);
+    expect(stored.photos.map(photo => photo.id)).toEqual(['test']);
+    stored.photos.forEach(releasePhoto);
   });
 });

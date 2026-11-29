@@ -1,4 +1,5 @@
-import type { ColorLabel, Flag, Photo } from '../types';
+import type { Album, ColorLabel, Flag, Photo } from '../types';
+import { createSmartCollectionMatcher } from './smart-collections';
 
 export interface LibraryFilter {
   query: string;
@@ -11,8 +12,10 @@ export interface LibraryFilter {
 
 export const INITIAL_FILTER: LibraryFilter = { query: '', minRating: 0, flag: 'all', color: 'all', collection: 'all', sort: 'imported' };
 
-export function filterPhotos(photos: Photo[], filter: LibraryFilter): Photo[] {
+export function filterPhotos(photos: Photo[], filter: LibraryFilter, albums: Album[] = []): Photo[] {
   const query = filter.query.trim().toLocaleLowerCase();
+  const album = albums.find(item => item.id === filter.collection);
+  const smartMatches = album && 'smart' in album ? createSmartCollectionMatcher(album.smart) : null;
   return photos.filter((photo) => {
     if (photo.rating < filter.minRating) return false;
     if (filter.flag !== 'all' && photo.flag !== filter.flag) return false;
@@ -20,7 +23,9 @@ export function filterPhotos(photos: Photo[], filter: LibraryFilter): Photo[] {
     if (filter.collection === 'picked' && photo.flag !== 'picked') return false;
     if (filter.collection === 'rated' && photo.rating < 4) return false;
     if (filter.collection === 'rejected' && photo.flag !== 'rejected') return false;
-    if (!['all', 'picked', 'rated', 'rejected'].includes(filter.collection) && !photo.albumIds.includes(filter.collection)) return false;
+    if (!['all', 'picked', 'rated', 'rejected'].includes(filter.collection)) {
+      if (smartMatches ? !smartMatches(photo) : !photo.albumIds.includes(filter.collection)) return false;
+    }
     return !query || [photo.name, ...photo.keywords, photo.metadata.camera ?? '', photo.metadata.lens ?? ''].join(' ').toLocaleLowerCase().includes(query);
   }).sort((a, b) => {
     if (filter.sort === 'name') return a.name.localeCompare(b.name, 'zh-CN', { numeric: true });

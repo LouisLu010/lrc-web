@@ -3,6 +3,7 @@ import { applyColorGrading, createColorGradingLookup } from './color-grading';
 import { hasPerspective, warpPerspective } from './perspective';
 import { applyRetouches } from './retouch';
 import { createMaskSampler, createOriginalMaskMapping, createOutputMaskMapping, type MaskGeometry } from './local-masks';
+import { isNeutralCurve } from './tone-curves';
 
 const MAX_CANVAS_PIXELS = 32_000_000;
 const MAX_CANVAS_EDGE = 16_384;
@@ -170,12 +171,15 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
   if (!data.length) return output;
   const adjustments = [edits.exposure, edits.contrast, edits.highlights, edits.shadows, edits.whites, edits.blacks,
     edits.temperature, edits.tint, edits.vibrance, edits.saturation, edits.clarity, edits.dehaze, edits.sharpness, edits.vignette, edits.grain];
-  const curveIsNeutral = !edits.curve.length || (edits.curve[0].x === 0 && edits.curve.at(-1)!.x === 1 && edits.curve.every((point) => point.x === point.y));
+  const curveIsNeutral = isNeutralCurve(edits.curve);
+  const redCurve = isNeutralCurve(edits.channelCurves?.red) ? null : curveLookup(edits.channelCurves.red);
+  const greenCurve = isNeutralCurve(edits.channelCurves?.green) ? null : curveLookup(edits.channelCurves.green);
+  const blueCurve = isNeutralCurve(edits.channelCurves?.blue) ? null : curveLookup(edits.channelCurves.blue);
   const hslIsNeutral = channelCenters.every(([key]) => !edits.hsl[key] || (!edits.hsl[key].hue && !edits.hsl[key].saturation && !edits.hsl[key].luminance));
   const masksAreNeutral = edits.masks.every((mask) => mask.enabled === false || (!mask.exposure && !mask.temperature && !mask.saturation));
   const grading = createColorGradingLookup(edits.colorGrading);
   const graded: [number, number, number] = [0, 0, 0];
-  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && hslIsNeutral && masksAreNeutral && !grading) {
+  if (adjustments.every((value) => !finite(value)) && !edits.monochrome && curveIsNeutral && !redCurve && !greenCurve && !blueCurve && hslIsNeutral && masksAreNeutral && !grading) {
     output.set(data);
     return output;
   }
@@ -268,6 +272,10 @@ export function processPixels(data: Uint8ClampedArray, width: number, height: nu
       b = lum + (b - lum) * localSaturation;
     }
     if (edits.monochrome) r = g = b = luminance(r, g, b);
+    // 独立通道曲线位于黑白转换之后，可用于黑白染色；恒等曲线完全跳过。
+    if (redCurve) r = throughCurve(r, redCurve);
+    if (greenCurve) g = throughCurve(g, greenCurve);
+    if (blueCurve) b = throughCurve(b, blueCurve);
     if (grading) {
       applyColorGrading(r, g, b, grading, graded);
       r = graded[0]; g = graded[1]; b = graded[2];

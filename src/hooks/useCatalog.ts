@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import type { Album, EditSettings, Photo, PhotoRecord } from '../types';
+import type { Album, EditSettings, Photo, PhotoRecord, Preset } from '../types';
 import { applyPhotoEdits, createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
 import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, restorePhotoSnapshot } from '../lib/photo-versions';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
+import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
+import { MAX_USER_PRESETS, PresetLibrarySizeError, validateUserPresetLibrary, validateUserPresets } from '../lib/user-presets';
 
 type SaveState = 'saved' | 'saving' | 'error';
 const SAVE_ERROR_MESSAGE = '本地保存失败，可能是浏览器存储空间不足。当前会话中的修改仍保留，请及时导出照片。';
+const CONFLICT_ERROR_MESSAGE = '另一个标签页已更新目录，当前标签页已停止写入。请先导出需要保留的照片或预设，再刷新以载入最新目录。';
+const PRESET_SIZE_ERROR_MESSAGE = '用户预设库总容量不能超过 2 MB。此次操作未添加或更新任何预设，请先导出并删除不再需要的预设，或减少保存的蒙版和修复笔触。';
 
 function friendlyImportError(name: string, error: unknown): string {
   const message = error instanceof Error ? error.message : '';
@@ -25,6 +29,7 @@ function friendlyImportError(name: string, error: unknown): string {
 export function useCatalog() {
   const [photos, setPhotosState] = useState<Photo[]>([]);
   const [albums, setAlbumsState] = useState<Album[]>([]);
+  const [presets, setPresetsState] = useState<Preset[]>([]);
   const [selectedId, setSelectedIdState] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [canWrite, setCanWrite] = useState(false);
@@ -33,6 +38,7 @@ export function useCatalog() {
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const photosRef = useRef<Photo[]>([]);
   const albumsRef = useRef<Album[]>([]);
+  const presetsRef = useRef<Preset[]>([]);
   const selectedRef = useRef<string | null>(null);
   const mounted = useRef(false);
   const catalogLoaded = useRef(false);
@@ -40,14 +46,18 @@ export function useCatalog() {
   const dirtyPhotos = useRef(new Map<string, Photo>());
   const deletedPhotos = useRef(new Set<string>());
   const dirtyAlbums = useRef<Album[] | null>(null);
+  const dirtyPresets = useRef<Preset[] | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeWrite = useRef<Promise<boolean> | null>(null);
   const importQueue = useRef<Promise<void>>(Promise.resolve());
   const flushRef = useRef<() => Promise<boolean>>(async () => true);
   const archiveWriting = useRef(false);
+  const revisionRef = useRef(0);
+  const writeConflict = useRef(false);
 
   const ensureWritable = useCallback(() => {
     if (!mounted.current) return false;
+    if (writeConflict.current) { setError(CONFLICT_ERROR_MESSAGE); return false; }
     if (archiveWriting.current) { setError('正在恢复目录，请等待完成后继续编辑。'); return false; }
     if (catalogLoaded.current) return true;
     setError('本地照片目录尚未成功载入，暂时无法修改。请等待载入完成或刷新后重试。');
@@ -67,19 +77,24 @@ export function useCatalog() {
       const succeeded = await activeWrite.current;
       return succeeded ? flushRef.current() : false;
     }
-    if (!catalogLoaded.current) return false;
-    if (!dirtyPhotos.current.size && !deletedPhotos.current.size && dirtyAlbums.current === null) return true;
+    if (!catalogLoaded.current || writeConflict.current) return false;
+    if (!dirtyPhotos.current.size && !deletedPhotos.current.size && dirtyAlbums.current === null && dirtyPresets.current === null) return true;
     const upserts = [...dirtyPhotos.current.values()];
     const deleteIds = [...deletedPhotos.current];
     const albumsToSave = dirtyAlbums.current;
+    const presetsToSave = dirtyPresets.current;
     dirtyPhotos.current.clear();
     deletedPhotos.current.clear();
     dirtyAlbums.current = null;
+    dirtyPresets.current = null;
     const operation = (async () => {
       try {
-        await saveCatalogChanges({ upserts, deleteIds, ...(albumsToSave !== null ? { albums: albumsToSave } : {}) });
+        await saveCatalogChanges({ upserts, deleteIds, expectedRevision: revisionRef.current, ...(albumsToSave !== null ? { albums: albumsToSave } : {}), ...(presetsToSave !== null ? { presets: presetsToSave } : {}) });
+        revisionRef.current++;
         return true;
-      } catch {
+      } catch (cause) {
+        const conflict = cause instanceof Error && cause.name === 'CatalogConflictError';
+        if (conflict) writeConflict.current = true;
         const current = new Map(photosRef.current.map((photo) => [photo.id, photo]));
         for (const photo of upserts) {
           const latest = current.get(photo.id);
@@ -87,9 +102,11 @@ export function useCatalog() {
         }
         for (const id of deleteIds) if (!current.has(id)) deletedPhotos.current.add(id);
         if (albumsToSave !== null && dirtyAlbums.current === null) dirtyAlbums.current = albumsRef.current;
+        if (presetsToSave !== null && dirtyPresets.current === null) dirtyPresets.current = presetsRef.current;
         if (mounted.current) {
           setSaveState('error');
-          setError(SAVE_ERROR_MESSAGE);
+          if (conflict) setCanWrite(false);
+          setError(conflict ? CONFLICT_ERROR_MESSAGE : SAVE_ERROR_MESSAGE);
         }
         return false;
       }
@@ -98,7 +115,7 @@ export function useCatalog() {
     const succeeded = await operation;
     if (activeWrite.current === operation) activeWrite.current = null;
     if (!succeeded) return false;
-    if (dirtyPhotos.current.size || deletedPhotos.current.size || dirtyAlbums.current !== null) return flushRef.current();
+    if (dirtyPhotos.current.size || deletedPhotos.current.size || dirtyAlbums.current !== null || dirtyPresets.current !== null) return flushRef.current();
     if (mounted.current) {
       setSaveState('saved');
       setError((message) => message === SAVE_ERROR_MESSAGE ? null : message);
@@ -147,19 +164,37 @@ export function useCatalog() {
     scheduleSave();
   }, [ensureWritable, scheduleSave]);
 
+  const setPresets: Dispatch<SetStateAction<Preset[]>> = useCallback((value) => {
+    if (!ensureWritable()) return;
+    const candidate = typeof value === 'function' ? value(presetsRef.current) : value;
+    if (candidate === presetsRef.current) return;
+    const next = validateUserPresetLibrary(candidate);
+    presetsRef.current = next;
+    setPresetsState(next);
+    dirtyPresets.current = next;
+    scheduleSave();
+  }, [ensureWritable, scheduleSave]);
+
   useEffect(() => {
     mounted.current = true;
     catalogLoaded.current = false;
+    writeConflict.current = false;
     lifecycle.current++;
     setCanWrite(false);
     let cancelled = false;
     void loadCatalog().then((catalog) => {
       if (cancelled) { catalog.photos.forEach(releasePhoto); return; }
+      let validatedPresets: Preset[];
+      try { validatedPresets = validateUserPresetLibrary(catalog.presets ?? []); }
+      catch (cause) { catalog.photos.forEach(releasePhoto); throw cause; }
       photosRef.current = catalog.photos;
       albumsRef.current = catalog.albums;
+      presetsRef.current = validatedPresets;
+      revisionRef.current = catalog.revision ?? 0;
       catalogLoaded.current = true;
       setPhotosState(catalog.photos);
       setAlbumsState(catalog.albums);
+      setPresetsState(presetsRef.current);
       setSelectedId(catalog.photos[0]?.id ?? null);
       setCanWrite(true);
       setReady(true);
@@ -225,10 +260,10 @@ export function useCatalog() {
       let gifCount = 0;
       try {
         for (const file of files) {
-          if (cancelled()) { imported.forEach(releasePhoto); return; }
+          if (cancelled() || writeConflict.current) { imported.forEach(releasePhoto); return; }
           try {
             const photo = await importPhotoFile(file);
-            if (cancelled()) { releasePhoto(photo); imported.forEach(releasePhoto); return; }
+            if (cancelled() || writeConflict.current) { releasePhoto(photo); imported.forEach(releasePhoto); return; }
             const contentId = photo.contentId ?? photo.id;
             if (existing.has(contentId)) { releasePhoto(photo); duplicateCount++; continue; }
             existing.add(contentId);
@@ -236,6 +271,7 @@ export function useCatalog() {
             if (photo.mime === 'image/gif') gifCount++;
           } catch (cause) { failures.push(friendlyImportError(file.name, cause)); }
         }
+        if (cancelled() || !ensureWritable()) { imported.forEach(releasePhoto); return; }
         if (imported.length) {
           setPhotos((current) => [...current, ...imported]);
           setSelectedId(imported[0].id);
@@ -244,7 +280,7 @@ export function useCatalog() {
         const notes = [...failures];
         if (duplicateCount) notes.push(`已跳过 ${duplicateCount} 张内容相同的重复照片。`);
         if (gifCount) notes.push(`${gifCount} 张 GIF 将按静态画面处理，导出不保留动画。`);
-        if (notes.length && mounted.current) setError(notes.join('\n'));
+        if (notes.length && mounted.current && !writeConflict.current) setError(notes.join('\n'));
       } finally { if (mounted.current) setBusy(false); }
     };
     importQueue.current = importQueue.current.then(importBatch, importBatch);
@@ -266,7 +302,13 @@ export function useCatalog() {
         if (current) { currentById.delete(photo.id); return [current]; }
         return removed.has(photo.id) ? [hydratePhoto(photo)] : [];
       });
-      setPhotos([...restored, ...currentById.values()]);
+      const next = [...restored, ...currentById.values()];
+      if (writeConflict.current) {
+        // 冲突后仅恢复可供导出的会话状态，不能再次进入写入队列。
+        for (const photo of restored) if (removed.has(photo.id)) deletedPhotos.current.delete(photo.id);
+        photosRef.current = next;
+        setPhotosState(next);
+      } else setPhotos(next);
       if (previousSelection && restored.some((photo) => photo.id === previousSelection)) setSelectedId(previousSelection);
     }
     return saved;
@@ -275,7 +317,7 @@ export function useCatalog() {
   const createAlbum = useCallback((name: string): Album | null => {
     if (!ensureWritable()) return null;
     const trimmed = name.trim() || '未命名收藏夹';
-    const existing = albumsRef.current.find((album) => album.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase());
+    const existing = albumsRef.current.find((album) => !('smart' in album) && album.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase());
     if (existing) return existing;
     const album: Album = { id: createId('album'), name: trimmed, createdAt: Date.now() };
     setAlbums((current) => [...current, album]);
@@ -283,10 +325,59 @@ export function useCatalog() {
   }, [ensureWritable, setAlbums]);
 
   const addToAlbum = useCallback((ids: string[], albumId: string) => {
-    if (!albumsRef.current.some((album) => album.id === albumId)) return;
+    if (!albumsRef.current.some((album) => album.id === albumId && !('smart' in album))) return;
     const included = new Set(ids);
     setPhotos((current) => current.map((photo) => included.has(photo.id) && !photo.albumIds.includes(albumId) ? { ...photo, albumIds: [...photo.albumIds, albumId] } : photo));
   }, [setPhotos]);
+
+  const saveSmartCollection = useCallback((name: string, definition: SmartCollectionDefinition, id?: string): Album | null => {
+    if (!ensureWritable()) return null;
+    try {
+      const trimmed = name.trim();
+      if (!trimmed || trimmed.length > 200) throw new Error('Invalid collection name.');
+      if (id && !albumsRef.current.some(album => album.id === id && 'smart' in album)) return null;
+      if (albumsRef.current.some(album => 'smart' in album && album.id !== id && album.name.toLocaleLowerCase() === trimmed.toLocaleLowerCase())) {
+        setError('已有同名智能收藏夹，请使用其他名称。'); return null;
+      }
+      const previous = albumsRef.current.find(album => album.id === id);
+      const album: Album = { id: previous?.id ?? createId('smart'), name: trimmed, createdAt: previous?.createdAt ?? Date.now(), smart: normalizeSmartCollectionDefinition(definition) };
+      setAlbums(current => previous ? current.map(item => item.id === album.id ? album : item) : [...current, album]);
+      return album;
+    } catch { setError('智能收藏夹的名称或规则无效，请检查输入。'); return null; }
+  }, [ensureWritable, setAlbums]);
+
+  const removeSmartCollection = useCallback((id: string): boolean => {
+    if (!ensureWritable() || !albumsRef.current.some(album => album.id === id && 'smart' in album)) return false;
+    setAlbums(current => current.filter(album => album.id !== id));
+    return true;
+  }, [ensureWritable, setAlbums]);
+
+  const savePreset = useCallback((preset: Preset): boolean => {
+    if (!ensureWritable()) return false;
+    try {
+      const [validated] = validateUserPresets([preset]);
+      const existing = presetsRef.current.some(item => item.id === validated.id);
+      if (!existing && presetsRef.current.length >= MAX_USER_PRESETS) throw new Error('Preset limit exceeded.');
+      setPresets(current => existing ? current.map(item => item.id === validated.id ? validated : item) : [...current, validated]);
+      return true;
+    } catch (cause) { setError(cause instanceof PresetLibrarySizeError ? PRESET_SIZE_ERROR_MESSAGE : '预设数据无效，或已达到 200 个预设上限。'); return false; }
+  }, [ensureWritable, setPresets]);
+
+  const removePreset = useCallback((id: string): boolean => {
+    if (!ensureWritable() || !presetsRef.current.some(preset => preset.id === id)) return false;
+    setPresets(current => current.filter(preset => preset.id !== id));
+    return true;
+  }, [ensureWritable, setPresets]);
+
+  const importPresets = useCallback((incoming: Preset[]): boolean => {
+    if (!ensureWritable()) return false;
+    try {
+      const validated = validateUserPresets(incoming);
+      if (presetsRef.current.length + validated.length > MAX_USER_PRESETS) throw new Error('Preset limit exceeded.');
+      setPresets(current => [...current, ...validated.map(preset => ({ ...preset, id: createId('preset') }))]);
+      return true;
+    } catch (cause) { setError(cause instanceof PresetLibrarySizeError ? PRESET_SIZE_ERROR_MESSAGE : '预设导入失败：文件数据无效，或合并后超过 200 个预设。'); return false; }
+  }, [ensureWritable, setPresets]);
 
   const createVirtualCopy = useCallback((id = selectedRef.current): string | null => {
     if (!ensureWritable()) return null;
@@ -334,7 +425,7 @@ export function useCatalog() {
     if (!ensureWritable()) throw new Error('The catalog is not ready for backup.');
     if (!await flushPending()) throw new Error('Save the pending catalog changes before backing up.');
     const { createCatalogArchive } = await import('../lib/catalog-archive');
-    return createCatalogArchive(photosRef.current, albumsRef.current);
+    return createCatalogArchive(photosRef.current, albumsRef.current, presetsRef.current);
   }, [ensureWritable, flushPending]);
 
   const restoreCatalog = useCallback((file: Blob): Promise<CatalogRestoreResult> => {
@@ -348,31 +439,44 @@ export function useCatalog() {
         const { readCatalogArchive, prepareArchiveMerge } = await import('../lib/catalog-archive');
         const imported = prepareArchiveMerge(await readCatalogArchive(file));
         if (cancelled()) throw new Error('Catalog restore was cancelled.');
-        if (!await flushPending()) throw new Error('Existing catalog changes could not be saved. Restore was cancelled.');
-        if (cancelled()) throw new Error('Catalog restore was cancelled.');
-        for (const record of imported.photos) hydrated.push(hydratePhoto(record));
-        // 校验和解码完成后才开始单个写事务；失败时从不发布半成品到会话。
         archiveWriting.current = true;
         setCanWrite(false);
+        if (!await flushPending()) throw new Error('Existing catalog changes could not be saved. Restore was cancelled.');
+        if (cancelled()) throw new Error('Catalog restore was cancelled.');
+        const combinedPresets = [...presetsRef.current, ...(imported.presets ?? [])];
+        if (combinedPresets.length > MAX_USER_PRESETS) throw new Error('Restoring this catalog would exceed the 200 preset limit.');
+        let nextPresets: Preset[];
+        try { nextPresets = validateUserPresetLibrary(combinedPresets); }
+        catch (cause) { if (cause instanceof PresetLibrarySizeError) throw new Error(`恢复失败：${PRESET_SIZE_ERROR_MESSAGE}`); throw cause; }
+        for (const record of imported.photos) hydrated.push(hydratePhoto(record));
+        // 校验和解码完成后才开始单个写事务；失败时从不发布半成品到会话。
         setSaveState('saving');
         const nextAlbums = [...albumsRef.current, ...imported.albums];
-        await saveCatalogChanges({ upserts: imported.photos, albums: nextAlbums });
-        if (cancelled()) { hydrated.forEach(releasePhoto); return { photos: imported.photos.length, albums: imported.albums.length }; }
+        const result = { photos: imported.photos.length, albums: imported.albums.length, ...(imported.presets?.length ? { presets: imported.presets.length } : {}) };
+        await saveCatalogChanges({ upserts: imported.photos, albums: nextAlbums, presets: nextPresets, expectedRevision: revisionRef.current });
+        revisionRef.current++;
+        if (cancelled()) { hydrated.forEach(releasePhoto); return result; }
         photosRef.current = [...photosRef.current, ...hydrated];
         albumsRef.current = nextAlbums;
+        presetsRef.current = nextPresets;
         setPhotosState(photosRef.current);
         setAlbumsState(nextAlbums);
+        setPresetsState(nextPresets);
         if (hydrated.length) setSelectedId(hydrated[0].id);
         setSaveState('saved');
         setError(null);
-        return { photos: imported.photos.length, albums: imported.albums.length };
+        return result;
       } catch (cause) {
         hydrated.forEach(releasePhoto);
-        if (mounted.current && archiveWriting.current) setSaveState('saved');
+        if (cause instanceof Error && cause.name === 'CatalogConflictError') writeConflict.current = true;
+        if (mounted.current) {
+          if (writeConflict.current) { setSaveState('error'); setError(CONFLICT_ERROR_MESSAGE); }
+          else if (archiveWriting.current) setSaveState(current => current === 'saving' ? 'saved' : current);
+        }
         throw cause;
       } finally {
         archiveWriting.current = false;
-        if (mounted.current) { setCanWrite(catalogLoaded.current); setBusy(false); }
+        if (mounted.current) { setCanWrite(catalogLoaded.current && !writeConflict.current); setBusy(false); }
       }
     };
     const operation = importQueue.current.then(restore, restore);
@@ -381,11 +485,12 @@ export function useCatalog() {
   }, [ensureWritable, flushPending, setSelectedId]);
 
   return {
-    photos, setPhotos, albums, setAlbums, selectedId, setSelectedId,
+    photos, setPhotos, albums, setAlbums, presets, setPresets, selectedId, setSelectedId,
     activePhoto: photos.find((photo) => photo.id === selectedId) ?? null,
     ready, canWrite, busy, error, setError, saveState,
     importFiles, updatePhoto, updateEdits, undo, redo, restoreHistory, resetEdits,
     removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, deleteSnapshot,
     backupCatalog, restoreCatalog,
+    saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,
   };
 }

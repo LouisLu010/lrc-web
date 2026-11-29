@@ -259,7 +259,7 @@ describe('catalog hook lifecycle and persistence ordering', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
-    vi.spyOn(storageFunctions, 'loadCatalog').mockResolvedValue({ photos: [photo()], albums: [] });
+    vi.spyOn(storageFunctions, 'loadCatalog').mockResolvedValue({ photos: [photo()], albums: [], presets: [] });
     vi.spyOn(storageFunctions, 'saveCatalogChanges').mockResolvedValue(undefined);
   });
 
@@ -350,10 +350,10 @@ describe('catalog hook lifecycle and persistence ordering', () => {
     const release = vi.spyOn(catalogFunctions, 'releasePhoto');
     await mount({ strict: true });
     const live = { ...photo(), id: 'live', url: 'blob:live' };
-    await act(async () => { second.resolve({ photos: [live], albums: [] }); });
+    await act(async () => { second.resolve({ photos: [live], albums: [], presets: [] }); });
     expect(current.activePhoto?.id).toBe('live');
     const stale = { ...photo(), id: 'stale', url: 'blob:stale' };
-    await act(async () => { first.resolve({ photos: [stale], albums: [] }); });
+    await act(async () => { first.resolve({ photos: [stale], albums: [], presets: [] }); });
     expect(current.activePhoto?.id).toBe('live');
     expect(release.mock.calls.some(([item]) => item === stale)).toBe(true);
     expect(release.mock.calls.some(([item]) => item === live)).toBe(false);
@@ -377,7 +377,7 @@ describe('catalog hook lifecycle and persistence ordering', () => {
     });
     expect(storageFunctions.saveCatalogChanges).not.toHaveBeenCalled();
     expect(importing).not.toHaveBeenCalled();
-    await act(async () => { loading.resolve({ photos: [photo()], albums: [] }); });
+    await act(async () => { loading.resolve({ photos: [photo()], albums: [], presets: [] }); });
     expect(current.ready).toBe(true);
     expect(current.canWrite).toBe(true);
     expect(current.photos).toHaveLength(1);

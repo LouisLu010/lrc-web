@@ -147,7 +147,7 @@ export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, labe
   if (JSON.stringify(edits) === JSON.stringify(photo.edits)) return photo;
   const history = photo.history.slice(0, photo.historyIndex + 1);
   const last = history.at(-1);
-  const completedGesture = label === '绘制蒙版' || label === '移动蒙版';
+  const completedGesture = label === '绘制蒙版' || label === '移动蒙版' || label.startsWith('绘制曲线：');
   const canCoalesce = !completedGesture && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
   const entry = { id: canCoalesce && last ? last.id : createId('history'), label, timestamp: now, settings: structuredClone(edits) };
   if (canCoalesce) history[history.length - 1] = entry;

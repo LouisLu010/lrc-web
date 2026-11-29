@@ -1,7 +1,10 @@
 import JSZip, { type JSZipObject } from 'jszip';
-import type { Album, EditSettings, PhotoRecord } from '../types';
+import type { Album, PhotoRecord, Preset } from '../types';
 import { createId, fingerprintBlob, makeThumbnail } from './catalog';
-import { defaultEdits, normalizeEdits, HSL_CHANNELS } from './defaults';
+import { validateArchiveEdits } from './edit-validation';
+import { normalizeSmartCollectionDefinition } from './smart-collections';
+import { validateUserPresets } from './user-presets';
+export { validateArchiveEdits } from './edit-validation';
 
 export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 export const MAX_ARCHIVE_PHOTOS = 1000;
@@ -14,9 +17,9 @@ const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 type JsonObject = Record<string, unknown>;
 interface Asset { path: string; size: number; sha256: string; mime: string }
 interface ArchivedPhoto extends Omit<PhotoRecord, 'blob' | 'previewBlob' | 'source' | 'thumbnail'> { asset: Asset; previewAsset?: Asset }
-interface Manifest { format: string; version: number; createdAt: number; photos: ArchivedPhoto[]; albums: Album[] }
-export interface CatalogArchive { photos: PhotoRecord[]; albums: Album[] }
-export interface CatalogRestoreResult { photos: number; albums: number }
+interface Manifest { format: string; version: number; createdAt: number; photos: ArchivedPhoto[]; albums: Album[]; presets: Preset[] }
+export interface CatalogArchive { photos: PhotoRecord[]; albums: Album[]; presets?: Preset[] }
+export interface CatalogRestoreResult { photos: number; albums: number; presets?: number }
 
 function invalid(message = 'Invalid catalog archive.'): never { throw new Error(message); }
 function object(value: unknown): JsonObject {
@@ -35,75 +38,6 @@ function array(value: unknown, maximum: number): unknown[] {
   if (!Array.isArray(value) || value.length > maximum) invalid();
   return value;
 }
-function numericFields(value: unknown, keys: string[]): void {
-  const record = object(value);
-  for (const key of keys) number(record[key], -1e9, 1e9);
-}
-function point(value: unknown): void { numericFields(value, ['x', 'y']); }
-function stroke(value: unknown, retouch: boolean): void {
-  const record = object(value);
-  string(record.id); numericFields(record, ['radius', 'feather', 'opacity']);
-  if (!(retouch ? ['clone', 'heal'] : ['paint', 'erase']).includes(String(record.mode))) invalid();
-  const points = array(record.points, 2048);
-  if (!points.length) invalid();
-  points.forEach(point);
-  if (retouch) point(record.source);
-}
-
-/** 严格校验渲染需要的数据形状；旧目录缺失的新参数由默认值补齐。 */
-export function validateArchiveEdits(value: unknown): EditSettings {
-  const record = object(value);
-  const defaults = defaultEdits();
-  const result: JsonObject = {};
-  for (const [key, fallback] of Object.entries(defaults)) {
-    if (!(key in record)) continue;
-    const candidate = record[key];
-    if (typeof fallback === 'number') number(candidate, -1e9, 1e9);
-    if (typeof fallback === 'boolean' && typeof candidate !== 'boolean') invalid();
-    result[key] = candidate;
-  }
-  if (record.crop !== undefined && record.crop !== null) numericFields(record.crop, ['x', 'y', 'width', 'height']);
-  if (record.curve !== undefined) {
-    const points = array(record.curve, 256);
-    if (points.length < 2) invalid();
-    points.forEach(point);
-  }
-  if (record.hsl !== undefined) {
-    const hsl = object(record.hsl);
-    for (const channel of HSL_CHANNELS) if (hsl[channel] !== undefined) numericFields(hsl[channel], ['hue', 'saturation', 'luminance']);
-  }
-  if (record.perspective !== undefined) {
-    const perspective = object(record.perspective);
-    for (const key of Object.keys(defaults.perspective)) if (perspective[key] !== undefined) number(perspective[key], -1e9, 1e9);
-  }
-  if (record.colorGrading !== undefined) {
-    const grading = object(record.colorGrading);
-    for (const key of ['shadows', 'midtones', 'highlights', 'global']) if (grading[key] !== undefined) numericFields(grading[key], ['hue', 'saturation', 'luminance']);
-    for (const key of ['blending', 'balance']) if (grading[key] !== undefined) number(grading[key], -100, 100);
-  }
-  if (record.retouches !== undefined) array(record.retouches, 100).forEach(item => stroke(item, true));
-  if (record.masks !== undefined) for (const item of array(record.masks, 32)) {
-    const mask = object(item);
-    string(mask.id);
-    if (!['radial', 'linear', 'brush', 'luminance', 'color'].includes(String(mask.type))) invalid();
-    numericFields(mask, ['x', 'y', 'radius', 'exposure', 'temperature', 'saturation']);
-    if (typeof mask.inverted !== 'boolean') invalid();
-    if (mask.coordinateSpace !== undefined && !['output', 'original'].includes(String(mask.coordinateSpace))) invalid();
-    if (mask.enabled !== undefined && typeof mask.enabled !== 'boolean') invalid();
-    for (const key of ['radiusY', 'angle', 'feather']) if (mask[key] !== undefined) number(mask[key], -1e9, 1e9);
-    if (mask.brush !== undefined) {
-      const brush = object(mask.brush); numericFields(brush, ['radius', 'feather', 'opacity']);
-      if (!['paint', 'erase'].includes(String(brush.mode))) invalid();
-    }
-    if (mask.strokes !== undefined) array(mask.strokes, 100).forEach(item => stroke(item, false));
-    if (mask.luminanceRange !== undefined) numericFields(mask.luminanceRange, ['min', 'max', 'smoothness']);
-    if (mask.colorRange !== undefined) {
-      const range = object(mask.colorRange); numericFields(range, ['tolerance', 'smoothness']);
-      const color = array(range.color, 3); if (color.length !== 3) invalid(); color.forEach(value => number(value, 0, 255));
-    }
-  }
-  return normalizeEdits(result as Partial<EditSettings>);
-}
 
 function validateAsset(value: unknown): Asset {
   const record = object(value);
@@ -119,7 +53,7 @@ function validateManifest(value: unknown): Manifest {
   const record = object(value);
   if (record.format !== FORMAT || record.version !== VERSION) invalid('This is not a supported Classic Web Darkroom backup. Adobe .lrcat files are not supported.');
   const albums = array(record.albums, MAX_ARCHIVE_PHOTOS).map(value => {
-    const album = object(value); return { id: string(album.id), name: string(album.name, 200), createdAt: number(album.createdAt) };
+    const album = object(value); return { id: string(album.id), name: string(album.name, 200), createdAt: number(album.createdAt), ...(album.smart === undefined ? {} : { smart: normalizeSmartCollectionDefinition(album.smart) }) };
   });
   const albumIds = new Set(albums.map(album => album.id));
   if (albumIds.size !== albums.length) invalid();
@@ -162,7 +96,7 @@ function validateManifest(value: unknown): Manifest {
     };
   });
   if (new Set(photos.map(photo => photo.id)).size !== photos.length) invalid('The backup contains duplicate photo IDs.');
-  return { format: FORMAT, version: VERSION, createdAt: number(record.createdAt), photos, albums };
+  return { format: FORMAT, version: VERSION, createdAt: number(record.createdAt), photos, albums, presets: validateUserPresets(record.presets ?? []) };
 }
 
 /** 在解压前检查 ZIP 目录大小；拒绝路径穿越、重复文件、加密和 ZIP64。 */
@@ -212,7 +146,7 @@ function readEntry(entry: JSZipObject, limit: number): Promise<Uint8Array> {
   });
 }
 
-export async function createCatalogArchive(photos: PhotoRecord[], albums: Album[]): Promise<Blob> {
+export async function createCatalogArchive(photos: PhotoRecord[], albums: Album[], presets: Preset[] = []): Promise<Blob> {
   if (photos.length > MAX_ARCHIVE_PHOTOS) invalid('A backup supports at most 1000 photos.');
   const zip = new JSZip(); const assets = new Map<string, Asset>(); let total = 0;
   const addAsset = async (blob: Blob, fallbackMime?: string): Promise<Asset> => {
@@ -248,7 +182,7 @@ export async function createCatalogArchive(photos: PhotoRecord[], albums: Album[
       asset: await addAsset(blob, originalMime), ...(photo.previewBlob ? { previewAsset: await addAsset(photo.previewBlob) } : {}),
     });
   }
-  const manifest: Manifest = validateManifest({ format: FORMAT, version: VERSION, createdAt: Date.now(), photos: archived, albums });
+  const manifest: Manifest = validateManifest({ format: FORMAT, version: VERSION, createdAt: Date.now(), photos: archived, albums, presets });
   const json = JSON.stringify(manifest);
   if (new TextEncoder().encode(json).length > MAX_MANIFEST_BYTES) invalid('The catalog metadata exceeds 16 MB.');
   zip.file('manifest.json', json);
@@ -293,7 +227,7 @@ export async function readCatalogArchive(file: Blob): Promise<CatalogArchive> {
     photos.push({ ...record, ...preview, contentId: `photo-${asset.sha256}`, source: '', blob, ...(previewBlob ? { previewBlob } : {}) });
   }
   if ([...names].some(name => !used.has(name))) invalid('The backup contains unreferenced files.');
-  return { photos, albums: manifest.albums };
+  return { photos, albums: manifest.albums, presets: manifest.presets };
 }
 
 /** 为整个导入批次重建引用，已有照片与收藏夹永不覆盖。 */
@@ -303,6 +237,7 @@ export function prepareArchiveMerge(archive: CatalogArchive): CatalogArchive {
   const orphanIds = new Map<string, string>();
   return {
     albums: archive.albums.map(album => ({ ...album, id: albumIds.get(album.id)! })),
+    presets: (archive.presets ?? []).map(preset => ({ ...structuredClone(preset), id: createId('preset') })),
     photos: archive.photos.map(photo => {
       let root: string | undefined;
       if (photo.virtualCopyOf) {

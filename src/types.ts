@@ -2,6 +2,7 @@ import type { ColorGradingSettings } from './lib/color-grading';
 import type { PerspectiveSettings } from './lib/perspective';
 import type { RetouchStroke } from './lib/retouch';
 import type { MaskBrushSettings, MaskBrushStroke } from './lib/local-masks';
+import type { SmartCollectionDefinition } from './lib/smart-collections';
 
 export type Module = 'library' | 'develop' | 'book' | 'slideshow' | 'print' | 'web';
 export type ColorLabel = 'none' | 'red' | 'yellow' | 'green' | 'blue' | 'purple';
@@ -52,6 +53,7 @@ export interface EditSettings {
   flipHorizontal: boolean;
   crop: Crop | null;
   curve: CurvePoint[];
+  channelCurves: Record<'red' | 'green' | 'blue', CurvePoint[]>;
   hsl: Record<HslChannel, HslAdjustment>;
   masks: LocalMask[];
   colorGrading: ColorGradingSettings;
@@ -107,7 +109,7 @@ export interface PhotoRecord {
   snapshots?: PhotoSnapshot[];
 }
 export interface Photo extends PhotoRecord { url: string }
-export interface Album { id: string; name: string; createdAt: number }
+export interface Album { id: string; name: string; createdAt: number; smart?: SmartCollectionDefinition }
 export interface Preset { id: string; name: string; group: string; settings: Partial<EditSettings> }
 export interface HistogramData { red: number[]; green: number[]; blue: number[]; luminance: number[] }
 export interface ExportOptions {

@@ -43,7 +43,28 @@ describe('complete catalog archives', () => {
     expect(restored.photos[1].virtualCopyOf).toBe(original.id);
   });
   it('round trips an empty catalog', async () => {
-    expect(await readCatalogArchive(await createCatalogArchive([], []))).toEqual({ photos: [], albums: [] });
+    expect(await readCatalogArchive(await createCatalogArchive([], []))).toEqual({ photos: [], albums: [], presets: [] });
+  });
+  it('round trips smart rules and selective user presets, giving imported presets independent IDs', async () => {
+    const smart = { ...album, smart: { mode: 'all' as const, rules: [{ id: 'r', field: 'rating' as const, operator: 'gte' as const, value: 4 }] } };
+    const presets = [{ id: 'preset', name: 'Warm', group: 'Color', settings: { temperature: 20, channelCurves: defaultEdits().channelCurves } }];
+    const archive = await createCatalogArchive([photo()], [smart], presets);
+    const restored = await readCatalogArchive(archive);
+    expect(restored.albums).toEqual([smart]);
+    expect(restored.presets).toEqual(presets);
+    expect(restored.presets![0].settings).not.toHaveProperty('exposure');
+    const merged = prepareArchiveMerge(restored);
+    expect(merged.albums[0].id).not.toBe(smart.id);
+    expect(merged.albums[0].smart).toEqual(smart.smart);
+    expect(merged.presets![0].id).not.toBe(presets[0].id);
+    merged.presets![0].settings.channelCurves!.red[0].y = 0.1;
+    expect(restored.presets![0].settings.channelCurves!.red[0].y).toBe(0);
+  });
+  it('loads older backups that predate user presets and rejects malformed new catalog fields', async () => {
+    const archive = await createCatalogArchive([photo()], [album]);
+    expect((await readCatalogArchive(await changeArchive(archive, manifest => { delete manifest.presets; }))).presets).toEqual([]);
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.albums[0].smart = { mode: 'all', rules: [] }; }))).rejects.toThrow('rules');
+    await expect(readCatalogArchive(await changeArchive(archive, manifest => { manifest.presets = [{ id: 'bad', name: 'Bad', group: 'Test', settings: { exposure: 'oops' } }]; }))).rejects.toThrow();
   });
   it.each([
     ['', 'image/png'],

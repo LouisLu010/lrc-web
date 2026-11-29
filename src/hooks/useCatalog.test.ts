@@ -6,13 +6,22 @@ import { useCatalog } from './useCatalog';
 import * as storage from '../lib/storage';
 import * as archive from '../lib/catalog-archive';
 import * as catalog from '../lib/catalog';
-import type { Photo } from '../types';
+import * as imageEngine from '../lib/image-engine';
+import { exportPhotos } from '../lib/export';
+import { createLocalMask } from '../lib/local-masks';
+import { MAX_PRESET_FILE_BYTES, parseUserPresets, PresetLibrarySizeError, serializeUserPresets } from '../lib/user-presets';
+import type { Photo, Preset } from '../types';
 
 vi.mock('../lib/storage', () => ({ loadCatalog: vi.fn(), saveCatalogChanges: vi.fn() }));
 vi.mock('../lib/catalog-archive', async importOriginal => ({ ...await importOriginal<typeof import('../lib/catalog-archive')>(), readCatalogArchive: vi.fn(), createCatalogArchive: vi.fn() }));
 
 function photo(id = 'existing'): Photo {
   return catalog.hydratePhoto(catalog.createPhotoRecord({ id, name: `${id}.png`, blob: new Blob(['image'], { type: 'image/png' }), source: '', thumbnail: '', width: 320, height: 240, bytes: 5, mime: 'image/png', importedAt: 1 }));
+}
+function detailedPreset(id: string): Preset {
+  const mask = createLocalMask('brush');
+  mask.strokes = Array.from({ length: 24 }, (_, index) => ({ id: `stroke-${index}`, mode: 'paint' as const, radius: 0.02, feather: 0, opacity: 100, points: Array.from({ length: 1024 }, () => ({ x: 0.12345678901234567, y: 0.8765432109876543 })) }));
+  return { id, name: 'Detailed mask', group: 'Masks', settings: { masks: [mask] } };
 }
 function deferred<T>() {
   let resolve!: (value: T) => void; let reject!: (cause: unknown) => void;
@@ -29,7 +38,7 @@ async function mount() {
 }
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.mocked(storage.loadCatalog).mockReset().mockResolvedValue({ photos: [photo()], albums: [{ id: 'existing-album', name: 'Existing', createdAt: 1 }] });
+  vi.mocked(storage.loadCatalog).mockReset().mockResolvedValue({ photos: [photo()], albums: [{ id: 'existing-album', name: 'Existing', createdAt: 1 }], presets: [] });
   vi.mocked(storage.saveCatalogChanges).mockReset().mockResolvedValue(undefined);
   vi.mocked(archive.readCatalogArchive).mockReset().mockResolvedValue({ photos: [photo('incoming')], albums: [{ id: 'new-album', name: 'Incoming', createdAt: 2 }] });
   vi.mocked(archive.createCatalogArchive).mockReset().mockResolvedValue(new Blob(['backup']));
@@ -115,7 +124,7 @@ describe('catalog restoration transaction boundary', () => {
   });
   it('keeps content-based duplicate detection after restored photo IDs change', async () => {
     const restored = { ...photo('restored-random-id'), contentId: 'photo-shared-hash' };
-    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [restored], albums: [] });
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [restored], albums: [], presets: [] });
     vi.spyOn(catalog, 'importPhotoFile').mockResolvedValueOnce({ ...photo('photo-shared-hash'), contentId: 'photo-shared-hash' });
     await mount();
     await act(async () => { await current.importFiles([new File(['same'], 'same.png', { type: 'image/png' })]); });
@@ -143,5 +152,378 @@ describe('catalog version actions', () => {
     expect(current.photos[0].edits.exposure).toBe(1);
     expect(current.activePhoto!.edits.exposure).toBe(2);
     await act(async () => { expect(current.createVirtualCopy('missing')).toBeNull(); expect(current.createSnapshot(' ')).toBe(false); });
+  });
+});
+
+describe('photo import revision conflicts', () => {
+  it.each(['resolve', 'reject'] as const)('abandons an unpublished decoded batch when an automatic write conflicts before the next decode %s', async outcome => {
+    vi.useFakeTimers();
+    try {
+      await mount();
+      const first = photo('decoded-first'); const second = photo('decoded-second');
+      const reading = deferred<Photo>();
+      const decoder = vi.spyOn(catalog, 'importPhotoFile').mockResolvedValueOnce(first).mockReturnValueOnce(reading.promise);
+      const release = vi.spyOn(catalog, 'releasePhoto');
+      vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Changed by another tab'), { name: 'CatalogConflictError' }));
+      let operation!: Promise<void>;
+      await act(async () => {
+        operation = current.importFiles([new File(['first'], 'first.png'), new File(['second'], 'second.png'), new File(['third'], 'third.png')]);
+        await Promise.resolve(); await Promise.resolve();
+      });
+      expect(decoder).toHaveBeenCalledTimes(2);
+      await act(async () => { current.updateEdits({ exposure: 1.5 }, 'Unsaved edit'); await vi.advanceTimersByTimeAsync(350); });
+      expect(current.canWrite).toBe(false);
+      await act(async () => { if (outcome === 'resolve') reading.resolve(second); else reading.reject(new Error('Invalid image')); await operation; });
+      expect(current.photos.map(photo => photo.id)).toEqual(['existing']);
+      expect(current.selectedId).toBe('existing');
+      expect(current.activePhoto?.edits.exposure).toBe(1.5);
+      expect(current.error).toContain('另一个标签页');
+      expect(current.busy).toBe(false);
+      expect(decoder).toHaveBeenCalledTimes(2);
+      const released = release.mock.calls.map(([photo]) => photo);
+      expect(released).toEqual(outcome === 'resolve' ? [second, first] : [first]);
+      expect(released.some(photo => photo.id === 'existing')).toBe(false);
+      expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+      if (outcome === 'reject') catalog.releasePhoto(second);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps already-published imported photos exportable and preserves the conflict error instead of duplicate or GIF notes', async () => {
+    await mount();
+    const duplicate = photo('existing');
+    const imported = { ...photo('new-gif'), name: 'new.gif', mime: 'image/gif' };
+    vi.spyOn(catalog, 'importPhotoFile').mockResolvedValueOnce(duplicate).mockResolvedValueOnce(imported);
+    const release = vi.spyOn(catalog, 'releasePhoto');
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Changed by another tab'), { name: 'CatalogConflictError' }));
+    await act(async () => { await current.importFiles([new File(['same'], 'same.png'), new File(['gif'], 'new.gif')]); });
+    expect(current.photos.map(photo => photo.id)).toEqual(['existing', 'new-gif']);
+    expect(current.activePhoto?.id).toBe('new-gif');
+    expect(current.activePhoto?.url).toBe(imported.url);
+    expect(current.activePhoto?.blob).toBe(imported.blob);
+    expect(current.canWrite).toBe(false);
+    expect(current.error).toContain('另一个标签页');
+    expect(current.error).not.toContain('已跳过');
+    expect(current.error).not.toContain('GIF');
+    expect(release).toHaveBeenCalledWith(duplicate);
+    expect(release).not.toHaveBeenCalledWith(imported);
+    const renderer = vi.spyOn(imageEngine, 'exportPhoto').mockResolvedValue(new Blob(['rendered pixels'], { type: 'image/png' }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await exportPhotos([current.activePhoto!], { format: 'png', quality: 1, maxDimension: 0, suffix: '-edited', watermark: '' }, vi.fn());
+    expect(renderer).toHaveBeenCalledOnce();
+    expect(renderer.mock.calls[0][0].url).toBe(imported.url);
+    expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+  });
+});
+
+describe('failed photo deletion recovery', () => {
+  it.each(['bitmap', 'raw'] as const)('restores %s originals, unsaved edits and usable export URLs after a conflict without another write', async format => {
+    vi.useFakeTimers();
+    try {
+      const urls = new Map<string, Blob>();
+      let sequence = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+        const url = `blob:conflict-test-${++sequence}`;
+        urls.set(url, blob as Blob); return url;
+      });
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(url => { urls.delete(url); });
+      const record = catalog.createPhotoRecord({ id: 'removed', name: `removed.${format === 'raw' ? 'dng' : 'png'}`, blob: new Blob(['original bytes'], { type: format === 'raw' ? 'image/x-adobe-dng' : 'image/png' }), source: '', thumbnail: '', width: 320, height: 240, bytes: 14, mime: format === 'raw' ? 'image/x-adobe-dng' : 'image/png' });
+      if (format === 'raw') {
+        record.previewBlob = new Blob(['decoded preview'], { type: 'image/png' });
+        record.raw = { decoder: 'LibRaw', sensorWidth: 320, sensorHeight: 240, outputBitDepth: 8, colorSpace: 'srgb' };
+      }
+      const original = catalog.hydratePhoto(record);
+      const oldUrl = original.url;
+      vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [original, photo('retained')], albums: [], presets: [], revision: 4 });
+      vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Stale revision'), { name: 'CatalogConflictError' }));
+      await mount();
+      await act(async () => {
+        current.updateEdits({ exposure: 1.7, temperature: 20 }, 'Unsaved exposure');
+        current.updatePhoto('removed', { rating: 5, keywords: ['Keep this edit'] });
+        expect(await current.removePhotos(['removed'])).toBe(false);
+      });
+      expect(current.photos.map(photo => photo.id)).toEqual(['removed', 'retained']);
+      expect(current.selectedId).toBe('removed');
+      const restored = current.activePhoto!;
+      expect(restored.edits).toMatchObject({ exposure: 1.7, temperature: 20 });
+      expect(restored.history.at(-1)?.settings.exposure).toBe(1.7);
+      expect(restored.rating).toBe(5);
+      expect(restored.keywords).toEqual(['Keep this edit']);
+      expect(restored.blob).toBe(original.blob);
+      expect(restored.previewBlob).toBe(original.previewBlob);
+      expect(restored.url).not.toBe(oldUrl);
+      expect(urls.has(oldUrl)).toBe(false);
+      expect(await urls.get(restored.url)!.text()).toBe(format === 'raw' ? 'decoded preview' : 'original bytes');
+      expect(current.canWrite).toBe(false);
+      expect(current.saveState).toBe('error');
+      expect(current.error).toContain('另一个标签页');
+
+      const renderer = vi.spyOn(imageEngine, 'exportPhoto').mockImplementation(async photo => {
+        expect(urls.get(photo.url)).toBe(photo.previewBlob ?? photo.blob);
+        expect(photo.edits.exposure).toBe(1.7);
+        return new Blob(['rendered edited pixels'], { type: 'image/png' });
+      });
+      const downloads: { name: string; blob: Blob | undefined }[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function(this: HTMLAnchorElement) {
+        downloads.push({ name: this.download, blob: urls.get(this.href) });
+      });
+      const progress = vi.fn();
+      await exportPhotos([restored], { format: 'png', quality: 1, maxDimension: 0, suffix: '-edited', watermark: '' }, progress);
+      expect(renderer).toHaveBeenCalledOnce();
+      expect(progress).toHaveBeenCalledWith(1);
+      expect(downloads[0].name).toBe('removed-edited.png');
+      expect(await downloads[0].blob?.text()).toBe('rendered edited pixels');
+      await act(async () => {
+        current.updateEdits({ exposure: 3 }, 'Blocked edit');
+        expect(await current.removePhotos(['removed'])).toBe(false);
+        window.dispatchEvent(new Event('pagehide'));
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(current.activePhoto?.edits.exposure).toBe(1.7);
+      expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+      expect(vi.mocked(storage.saveCatalogChanges).mock.calls[0][0]).toMatchObject({ deleteIds: ['removed'], expectedRevision: 4 });
+      await act(async () => { root!.unmount(); root = undefined; });
+      expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+      expect(urls.has(restored.url)).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retains the existing retry behavior after an ordinary storage failure', async () => {
+    await mount();
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota exceeded'));
+    await act(async () => {
+      current.updateEdits({ exposure: 0.8 }, 'Unsaved exposure');
+      expect(await current.removePhotos(['existing'])).toBe(false);
+    });
+    expect(current.canWrite).toBe(true);
+    expect(current.activePhoto?.edits.exposure).toBe(0.8);
+    expect(current.error).toContain('本地保存失败');
+    await act(async () => { expect(await current.removePhotos(['existing'])).toBe(true); });
+    expect(current.photos).toEqual([]);
+    expect(storage.saveCatalogChanges).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls[1][0].deleteIds).toEqual(['existing']);
+  });
+});
+
+describe('smart collections and user presets', () => {
+  const smart = { mode: 'all' as const, rules: [{ id: 'stars', field: 'rating' as const, operator: 'gte' as const, value: 4 }] };
+  const preset = { id: 'user-preset', name: 'Warm', group: 'Portraits', settings: { temperature: 15 } };
+
+  it('creates, edits and deletes rules without adding or deleting photo membership', async () => {
+    await mount();
+    let id = '';
+    await act(async () => {
+      const album = current.saveSmartCollection('Favorites', smart)!; id = album.id;
+      current.addToAlbum(['existing'], id);
+      expect(current.saveSmartCollection('favorites', smart)).toBeNull();
+    });
+    expect(current.photos[0].albumIds).toEqual([]);
+    expect(current.albums.find(album => album.id === id)?.smart).toEqual(smart);
+    await act(async () => {
+      expect(current.saveSmartCollection('Renamed', { ...smart, mode: 'any' }, id)?.id).toBe(id);
+      await current.backupCatalog();
+    });
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)?.[0].albums?.at(-1)?.name).toBe('Renamed');
+    await act(async () => { expect(current.removeSmartCollection('existing-album')).toBe(false); expect(current.removeSmartCollection(id)).toBe(true); });
+    expect(current.photos).toHaveLength(1);
+    expect(current.albums).toHaveLength(1);
+  });
+
+  it('rejects malformed rules and unknown edit targets without changing albums', async () => {
+    await mount(); const before = current.albums;
+    await act(async () => {
+      expect(current.saveSmartCollection(' ', smart)).toBeNull();
+      expect(current.saveSmartCollection('Broken', { mode: 'all', rules: [] })).toBeNull();
+      expect(current.saveSmartCollection('Missing', smart, 'unknown')).toBeNull();
+      expect(current.removeSmartCollection('unknown')).toBe(false);
+    });
+    expect(current.albums).toBe(before);
+  });
+
+  it('keeps preset parameters isolated, updates by ID and imports with new IDs', async () => {
+    await mount();
+    const candidate = structuredClone(preset);
+    await act(async () => { expect(current.savePreset(candidate)).toBe(true); });
+    candidate.settings.temperature = 99;
+    expect(current.presets[0].settings).toEqual({ temperature: 15 });
+    await act(async () => {
+      expect(current.savePreset({ ...preset, name: 'Renamed' })).toBe(true);
+      expect(current.importPresets([preset])).toBe(true);
+      await current.backupCatalog();
+    });
+    expect(current.presets).toHaveLength(2);
+    expect(current.presets[0].name).toBe('Renamed');
+    expect(current.presets[1].id).not.toBe(preset.id);
+    expect(vi.mocked(archive.createCatalogArchive).mock.calls.at(-1)?.[2]).toEqual(current.presets);
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)?.[0].presets).toEqual(current.presets);
+    await act(async () => { expect(current.removePreset(preset.id)).toBe(true); expect(current.removePreset(preset.id)).toBe(false); });
+    expect(current.presets).toHaveLength(1);
+  });
+
+  it('validates every imported preset before publishing and enforces the combined limit', async () => {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: Array.from({ length: 200 }, (_, index) => ({ ...preset, id: `p-${index}` })) });
+    await mount(); const before = current.presets;
+    await act(async () => {
+      expect(current.savePreset(preset)).toBe(false);
+      expect(current.importPresets([preset])).toBe(false);
+      expect(current.importPresets([{ ...preset, name: ' ' }])).toBe(false);
+    });
+    expect(current.presets).toBe(before);
+    await act(async () => { expect(current.savePreset({ ...preset, id: 'p-0', name: 'Updated' })).toBe(true); });
+    expect(current.presets).toHaveLength(200);
+    expect(current.presets[0].name).toBe('Updated');
+  });
+
+  it('rejects saving or importing into a full byte budget without changing the session or storage', async () => {
+    const existing = detailedPreset('existing-large'); const incoming = detailedPreset('incoming-large');
+    expect(serializeUserPresets([existing]).size).toBeLessThan(MAX_PRESET_FILE_BYTES);
+    expect(serializeUserPresets([incoming]).size).toBeLessThan(MAX_PRESET_FILE_BYTES);
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: [existing] });
+    await mount(); const before = current.presets;
+    await act(async () => { expect(current.savePreset(incoming)).toBe(false); });
+    expect(current.error).toContain('总容量不能超过 2 MB');
+    expect(current.presets).toBe(before);
+    await act(async () => { expect(current.importPresets([incoming])).toBe(false); });
+    expect(current.error).toContain('总容量不能超过 2 MB');
+    expect(current.presets).toBe(before);
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    expect(current.saveState).toBe('saved');
+  });
+
+  it('rejects an oversized update or direct library replacement atomically', async () => {
+    const existing = detailedPreset('existing-large');
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: [existing, preset] });
+    await mount(); const before = current.presets;
+    await act(async () => { expect(current.savePreset(detailedPreset(preset.id))).toBe(false); });
+    expect(current.presets).toBe(before);
+    expect(current.presets.find(item => item.id === preset.id)).toEqual(preset);
+    await act(async () => { expect(() => current.setPresets([...current.presets, detailedPreset('direct')])).toThrow(PresetLibrarySizeError); });
+    expect(current.presets).toBe(before);
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+  });
+
+  it('checks combined archive preset bytes before publishing photos or starting a write', async () => {
+    const existing = detailedPreset('existing-large'); const incoming = detailedPreset('incoming-large');
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: [existing] });
+    vi.mocked(archive.readCatalogArchive).mockResolvedValueOnce({ photos: [photo('incoming')], albums: [{ id: 'new-album', name: 'Incoming', createdAt: 1 }], presets: [incoming] });
+    await mount(); const before = { presets: current.presets, photos: current.photos, albums: current.albums };
+    await act(async () => { await expect(current.restoreCatalog(new Blob())).rejects.toThrow('总容量不能超过 2 MB'); });
+    expect(current.presets).toBe(before.presets);
+    expect(current.photos).toBe(before.photos);
+    expect(current.albums).toBe(before.albums);
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    expect(current.canWrite).toBe(true);
+    expect(current.saveState).toBe('saved');
+  });
+
+  it('keeps a large unsaved preset exportable after a revision conflict blocks all writes', async () => {
+    const incoming = detailedPreset('unsaved');
+    await mount();
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Stale revision'), { name: 'CatalogConflictError' }));
+    await act(async () => {
+      expect(current.savePreset(incoming)).toBe(true);
+      await expect(current.backupCatalog()).rejects.toThrow('pending');
+    });
+    expect(current.canWrite).toBe(false);
+    expect(current.saveState).toBe('error');
+    expect(current.presets).toEqual([incoming]);
+    const bytes = serializeUserPresets(current.presets);
+    expect(bytes.size).toBeLessThanOrEqual(MAX_PRESET_FILE_BYTES);
+    expect(await parseUserPresets(bytes)).toEqual([incoming]);
+    expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+  });
+
+  it('retries failed preset saves with the latest content before backup', async () => {
+    await mount();
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => {
+      current.savePreset(preset);
+      await expect(current.backupCatalog()).rejects.toThrow('pending');
+    });
+    expect(current.saveState).toBe('error');
+    expect(current.presets).toHaveLength(1);
+    await act(async () => { current.savePreset({ ...preset, name: 'Newest' }); await current.backupCatalog(); });
+    expect(current.saveState).toBe('saved');
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)?.[0].presets?.[0].name).toBe('Newest');
+  });
+
+  it('publishes presets only after an archive transaction and rolls back on failure', async () => {
+    vi.mocked(archive.readCatalogArchive).mockResolvedValue({ photos: [], albums: [], presets: [preset] });
+    const saving = deferred<void>(); vi.mocked(storage.saveCatalogChanges).mockReturnValueOnce(saving.promise);
+    await mount();
+    let operation!: Promise<archive.CatalogRestoreResult>;
+    await act(async () => { operation = current.restoreCatalog(new Blob()); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(current.presets).toEqual([]);
+    await act(async () => { saving.resolve(); expect(await operation).toEqual({ photos: 0, albums: 0, presets: 1 }); });
+    const before = current.presets;
+    expect(before[0].id).not.toBe(preset.id);
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => { await expect(current.restoreCatalog(new Blob())).rejects.toThrow('Quota'); });
+    expect(current.presets).toBe(before);
+  });
+
+  it('rejects archive merges that exceed the preset limit before starting a write', async () => {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: Array.from({ length: 200 }, (_, index) => ({ ...preset, id: `p-${index}` })) });
+    vi.mocked(archive.readCatalogArchive).mockResolvedValueOnce({ photos: [], albums: [], presets: [preset] });
+    await mount();
+    await act(async () => { await expect(current.restoreCatalog(new Blob())).rejects.toThrow('200 preset'); });
+    expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    expect(current.presets).toHaveLength(200);
+    expect(current.photos).toHaveLength(1);
+  });
+
+  it('passes the loaded revision through ordered writes and stops after a cross-tab conflict', async () => {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: [], revision: 7 });
+    await mount();
+    await act(async () => { current.savePreset(preset); await current.backupCatalog(); });
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls[0][0].expectedRevision).toBe(7);
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Changed in another tab'), { name: 'CatalogConflictError' }));
+    await act(async () => {
+      current.updateEdits({ exposure: 2 }, 'Exposure');
+      await expect(current.backupCatalog()).rejects.toThrow('pending');
+    });
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls[1][0].expectedRevision).toBe(8);
+    expect(current.canWrite).toBe(false);
+    expect(current.saveState).toBe('error');
+    expect(current.error).toContain('另一个标签页');
+    expect(current.activePhoto?.edits.exposure).toBe(2);
+    await act(async () => {
+      current.updateEdits({ exposure: 3 }, 'Blocked');
+      expect(current.savePreset({ ...preset, name: 'Blocked' })).toBe(false);
+      await expect(current.backupCatalog()).rejects.toThrow('not ready');
+    });
+    expect(current.activePhoto?.edits.exposure).toBe(2);
+    expect(storage.saveCatalogChanges).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves the original view intact and read-only if archive restoration detects a stale revision', async () => {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo()], albums: [], presets: [preset], revision: 3 });
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Stale revision'), { name: 'CatalogConflictError' }));
+    await mount(); const before = current.photos;
+    await act(async () => { await expect(current.restoreCatalog(new Blob())).rejects.toThrow('Stale'); });
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls[0][0].expectedRevision).toBe(3);
+    expect(current.photos).toBe(before);
+    expect(current.presets).toEqual([preset]);
+    expect(current.canWrite).toBe(false);
+    expect(current.saveState).toBe('error');
+    expect(current.busy).toBe(false);
+    expect(current.error).toContain('另一个标签页');
+  });
+
+  it('blocks preset mutations while a pending catalog write is being flushed for restore', async () => {
+    const saving = deferred<void>();
+    await mount();
+    vi.mocked(storage.saveCatalogChanges).mockReturnValueOnce(saving.promise);
+    let operation!: Promise<archive.CatalogRestoreResult>;
+    await act(async () => {
+      current.savePreset(preset);
+      operation = current.restoreCatalog(new Blob());
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(current.canWrite).toBe(false);
+    await act(async () => { expect(current.importPresets([{ ...preset, id: 'late' }])).toBe(false); });
+    await act(async () => { saving.resolve(); await operation; });
+    expect(current.presets).toEqual([preset]);
+    expect(vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)?.[0].presets).toEqual([preset]);
+    expect(current.canWrite).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   test: {
-    include: ['src/**/*.test.ts'],
-    coverage: { provider: 'v8', include: ['src/lib/**/*.ts', 'src/hooks/**/*.ts'], exclude: ['src/lib/seed.ts', 'src/**/*.test.ts'], reporter: ['text', 'html'], reportsDirectory: '/tmp/lrc-qa/coverage', thresholds: { statements: 80, functions: 80, lines: 80 } },
+    include: ['src/**/*.test.{ts,tsx}'],
+    coverage: { provider: 'v8', include: ['src/lib/**/*.ts', 'src/hooks/**/*.ts'], exclude: ['src/lib/seed.ts', 'src/**/*.test.{ts,tsx}'], reporter: ['text', 'html'], reportsDirectory: '/tmp/lrc-qa/coverage', thresholds: { statements: 80, functions: 80, lines: 80 } },
   },
 });
