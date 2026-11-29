@@ -71,9 +71,10 @@
     <requirement>深度图、焦点范围、镜头模糊和散景控制。</requirement>
     <status>missing。</status>
   </spec-entry>
-  <spec-entry category="arch" keywords="export,metadata,watermark" date="2026-11-29" source="src/lib/export.ts:1;src/components/Dialogs.tsx:1">
+  <spec-entry category="arch" keywords="export,metadata,watermark" date="2026-11-29" source="src/lib/export.ts:1;src/lib/original-photo.ts:1;src/components/Dialogs.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/export-photos/export-files-disk-or-cd.html">
     <requirement>完整格式、尺寸单位/分辨率、输出锐化、元数据保留策略、图文水印、导出预设与重命名模板。</requirement>
-    <status>partial：JPEG/PNG/WebP、尺寸、质量、文字水印和 ZIP；仍缺 TIFF/16 位、原文件导出、元数据控制、输出锐化、水印编辑器及导出预设。</status>
+    <status>partial：JPEG/PNG/WebP、尺寸、质量、文字水印和 ZIP；新增导入原文件字节下载、RAW 原件、虚拟副本多选导出及重名编号。原件不包含编辑或新增元数据，尚不生成 RAW 元数据 XMP 侧车，不能认定与 Adobe Original 完全等价。仍缺 TIFF/16 位、元数据控制、输出锐化、水印编辑器及导出预设。</status>
+    <evidence>src/lib/export.test.ts；src/lib/original-photo.test.ts；src/components/ExportDialog.test.tsx；e2e/original-export.spec.ts，原件字节、RAW 与派生图区分、名称碰撞、失败无残缺下载、刷新与目录往返。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="view,compare,survey" date="2026-11-29" source="src/components/CompareWorkspace.tsx:1;src/components/LibrarySelectionViews.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html">
     <requirement>放大平移、锁定对比、筛选视图、多显示器、柔光背景、裁切警告与色彩诊断。</requirement>

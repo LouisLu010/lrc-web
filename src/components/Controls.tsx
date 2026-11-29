@@ -35,11 +35,12 @@ export function Rating({ value, onChange, small = false }: { value: number; onCh
     <Star key={star} size={small ? 9 : 12} className={star <= value ? 'rated' : ''} fill={star <= value ? 'currentColor' : 'none'} />)}</div>;
 }
 
-export function Modal({ title, children, onClose, className = '' }: { title: string; children: ReactNode; onClose: () => void; className?: string }) {
+export function Modal({ title, children, onClose, className = '', closeDisabled = false }: { title: string; children: ReactNode; onClose: () => void; className?: string; closeDisabled?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const close = () => { if (!closeDisabled) onClose(); };
   useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => { dialog?.close(); }; }, []);
-  return <dialog ref={ref} className={`modal ${className}`} aria-label={title} onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) { const box = event.currentTarget.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose(); } }}>
-    <header className="modal-heading"><h2>{title}</h2><button className="icon-button" aria-label="关闭对话框" onClick={onClose}><X size={18} /></button></header>
+  return <dialog ref={ref} className={`modal ${className}`} aria-label={title} onCancel={(event) => { event.preventDefault(); close(); }} onClick={(event) => { if (event.target === event.currentTarget) { const box = event.currentTarget.getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close(); } }}>
+    <header className="modal-heading"><h2>{title}</h2><button type="button" className="icon-button" aria-label="关闭对话框" onClick={close} disabled={closeDisabled}><X size={18} /></button></header>
     {children}
   </dialog>;
 }

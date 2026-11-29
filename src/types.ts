@@ -117,7 +117,7 @@ export interface Album { id: string; name: string; createdAt: number; smart?: Sm
 export interface Preset { id: string; name: string; group: string; settings: Partial<EditSettings> }
 export interface HistogramData { red: number[]; green: number[]; blue: number[]; luminance: number[] }
 export interface ExportOptions {
-  format: 'jpeg' | 'png' | 'webp';
+  format: 'jpeg' | 'png' | 'webp' | 'original';
   quality: number;
   maxDimension: number;
   suffix: string;

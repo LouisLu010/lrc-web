@@ -1,14 +1,61 @@
 import JSZip from 'jszip';
 import type { ExportOptions, Photo } from '../types';
 import { exportPhoto } from './image-engine';
+import { readOriginalPhoto } from './original-photo';
+
+const MAX_FILENAME_BYTES = 180;
+const filenameEncoder = new TextEncoder();
+
+function cleanFilename(value: string): string {
+  return value.replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/g, '_').trim().replace(/^\.+/, '').replace(/[.\s]+$/u, '') || 'photo';
+}
+
+function splitFilename(value: string): { base: string; extension: string } {
+  const index = value.lastIndexOf('.');
+  return index > 0 ? { base: value.slice(0, index), extension: value.slice(index) } : { base: value, extension: '' };
+}
+
+function truncateFilename(value: string, maxBytes: number): string {
+  let result = ''; let bytes = 0;
+  for (const character of value) {
+    bytes += filenameEncoder.encode(character).length;
+    if (bytes > maxBytes) break;
+    result += character;
+  }
+  return result;
+}
+
+function isDeviceFilename(value: string): boolean {
+  return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?:[.\s]|$)/i.test(value);
+}
+
+function composeFilename(base: string, extension: string, counter = ''): string {
+  const available = MAX_FILENAME_BYTES - filenameEncoder.encode(extension + counter).length;
+  if (available < 1) throw new Error('The filename extension is too long to export safely.');
+  let stem = cleanFilename(base);
+  if (isDeviceFilename(stem)) stem = `_${stem}`;
+  stem = truncateFilename(stem, available).replace(/[.\s]+$/u, '') || truncateFilename('photo', available);
+  if (isDeviceFilename(stem)) stem = truncateFilename(`_${stem}`, available);
+  return `${stem}${counter}${extension}`;
+}
+
+function uniqueFilename(filename: string, used: Set<string>): string {
+  const key = (value: string) => value.normalize('NFKC').toUpperCase().normalize('NFKC');
+  const { base, extension } = splitFilename(filename);
+  let candidate = filename; let counter = 2;
+  while (used.has(key(candidate))) candidate = composeFilename(base, extension, `-${counter++}`);
+  used.add(key(candidate));
+  return candidate;
+}
 
 export function safeFilename(value: string): string {
-  return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim().slice(0, 180) || 'photo';
+  return composeFilename(value, '');
 }
 
 export function exportFilename(photo: Photo, options: ExportOptions): string {
-  const base = photo.name.replace(/\.[^.]+$/, '');
-  return `${safeFilename(base + options.suffix)}.${options.format === 'jpeg' ? 'jpg' : options.format}`;
+  const { base, extension } = splitFilename(cleanFilename(photo.name));
+  const outputExtension = options.format === 'original' ? extension : `.${options.format === 'jpeg' ? 'jpg' : options.format}`;
+  return composeFilename(base + options.suffix, outputExtension);
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -25,20 +72,18 @@ export function downloadBlob(blob: Blob, filename: string): void {
 
 export async function exportPhotos(photos: Photo[], options: ExportOptions, onProgress: (count: number) => void): Promise<void> {
   if (photos.length === 0) throw new Error('No photos selected.');
+  const readPhoto = (photo: Photo) => options.format === 'original' ? readOriginalPhoto(photo) : exportPhoto(photo, options);
   if (photos.length === 1) {
-    downloadBlob(await exportPhoto(photos[0], options), exportFilename(photos[0], options));
+    const filename = exportFilename(photos[0], options);
+    downloadBlob(await readPhoto(photos[0]), filename);
     onProgress(1);
     return;
   }
   const zip = new JSZip();
   const used = new Set<string>();
   for (const [index, photo] of photos.entries()) {
-    let name = exportFilename(photo, options);
-    const original = name;
-    let suffix = 2;
-    while (used.has(name)) name = original.replace(/\.(\w+)$/, `-${suffix++}.$1`);
-    used.add(name);
-    zip.file(name, await (await exportPhoto(photo, options)).arrayBuffer());
+    const name = uniqueFilename(exportFilename(photo, options), used);
+    zip.file(name, await (await readPhoto(photo)).arrayBuffer(), { createFolders: false });
     onProgress(index + 1);
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }

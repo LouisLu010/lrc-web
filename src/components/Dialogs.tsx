@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent } from 'react';
 import { Download, ImagePlus, LoaderCircle, LockKeyhole, Keyboard, Check } from 'lucide-react';
 import type { Album, ExportOptions, Photo } from '../types';
 import { exportPhotos } from '../lib/export';
@@ -19,18 +19,30 @@ export function ImportDialog({ busy, onClose, onFiles }: { busy: boolean; onClos
 export function ExportDialog({ selected, allPhotos, onClose, onDone }: { selected: Photo[]; allPhotos: Photo[]; onClose: () => void; onDone: (message: string) => void }) {
   const [scope, setScope] = useState<'selected' | 'all'>('selected');
   const [options, setOptions] = useState<ExportOptions>({ format: 'jpeg', quality: 0.92, maxDimension: 0, suffix: '-edited', watermark: '' });
+  const [originalSuffix, setOriginalSuffix] = useState('');
   const [busy, setBusy] = useState(false);
+  const exporting = useRef(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const original = options.format === 'original';
   const photos = scope === 'selected' ? selected : allPhotos;
   const change = (patch: Partial<ExportOptions>) => setOptions(current => ({ ...current, ...patch }));
-  const startExport = async () => { setBusy(true); setError(''); try { await exportPhotos(photos, options, setProgress); onDone(`已导出 ${photos.length} 张照片${photos.length > 1 ? '（ZIP）' : ''}`); onClose(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Export failed.'); } finally { setBusy(false); } };
-  return <Modal title="导出照片" onClose={() => { if (!busy) onClose(); }}>
-    <div className="modal-body"><label className="field">导出范围<select value={scope} onChange={(event) => setScope(event.target.value as typeof scope)} disabled={busy}><option value="selected">已选择的 {selected.length} 张照片</option><option value="all">当前集合的全部 {allPhotos.length} 张照片</option></select></label>
-      <div className="form-columns"><label className="field">文件格式<select aria-label="导出格式" value={options.format} onChange={(event) => change({ format: event.target.value as ExportOptions['format'] })} disabled={busy}><option value="jpeg">JPEG</option><option value="png">PNG</option><option value="webp">WebP</option></select></label><label className="field">图像尺寸<select aria-label="导出尺寸" value={options.maxDimension} onChange={(event) => change({ maxDimension: Number(event.target.value) })} disabled={busy}><option value={0}>原始尺寸（保留裁剪）</option><option value={4096}>长边 4096 px</option><option value={2560}>长边 2560 px</option><option value={1920}>长边 1920 px</option><option value={1200}>长边 1200 px</option></select></label></div>
-      {options.format !== 'png' && <label className="field">图像质量 · {Math.round(options.quality * 100)}%<input aria-label="导出质量" type="range" min={10} max={100} value={options.quality * 100} onChange={(event) => change({ quality: Number(event.target.value) / 100 })} disabled={busy} /></label>}
-      <label className="field">文件名后缀<input aria-label="文件名后缀" value={options.suffix} onChange={(event) => change({ suffix: event.target.value })} disabled={busy} maxLength={40} /></label><label className="field">文字水印（可选）<input aria-label="文字水印" placeholder="例如 © Your Name" value={options.watermark} onChange={(event) => change({ watermark: event.target.value })} disabled={busy} maxLength={120} /></label>
-      <p className="panel-note">导出包含全部调整和裁剪，原图保持不变。多张照片打包为 ZIP。输出为浏览器 sRGB 图像，不保留原始 EXIF；原尺寸最多支持 3200 万像素。</p>
+  const startExport = async () => {
+    if (exporting.current || !photos.length) return;
+    exporting.current = true; setBusy(true); setProgress(0); setError('');
+    try {
+      await exportPhotos(photos, original ? { ...options, suffix: originalSuffix } : options, setProgress);
+      onDone(`已导出 ${photos.length} ${original ? '个原文件' : '张照片'}${photos.length > 1 ? '（ZIP）' : ''}`); onClose();
+    } catch (cause) {
+      setError(`${original ? '原文件导出失败' : '导出失败'}：${cause instanceof Error ? cause.message : '请重试。'}`);
+    } finally { exporting.current = false; setBusy(false); }
+  };
+  return <Modal title="导出照片" onClose={onClose} closeDisabled={busy}>
+    <div className="modal-body"><label className="field">导出范围<select aria-label="导出范围" value={scope} onChange={(event) => setScope(event.target.value as typeof scope)} disabled={busy}><option value="selected">已选择的 {selected.length} 张照片</option><option value="all">当前集合的全部 {allPhotos.length} 张照片</option></select></label>
+      <div className="form-columns"><label className="field">文件格式<select aria-label="导出格式" value={options.format} onChange={(event) => change({ format: event.target.value as ExportOptions['format'] })} disabled={busy}><option value="jpeg">JPEG</option><option value="png">PNG</option><option value="webp">WebP</option><option value="original">原文件（不含调整）</option></select></label>{!original && <label className="field">图像尺寸<select aria-label="导出尺寸" value={options.maxDimension} onChange={(event) => change({ maxDimension: Number(event.target.value) })} disabled={busy}><option value={0}>原始尺寸（保留裁剪）</option><option value={4096}>长边 4096 px</option><option value={2560}>长边 2560 px</option><option value={1920}>长边 1920 px</option><option value={1200}>长边 1200 px</option></select></label>}</div>
+      {!original && options.format !== 'png' && <label className="field">图像质量 · {Math.round(options.quality * 100)}%<input aria-label="导出质量" type="range" min={10} max={100} value={options.quality * 100} onChange={(event) => change({ quality: Number(event.target.value) / 100 })} disabled={busy} /></label>}
+      <label className="field">文件名后缀<input aria-label="文件名后缀" value={original ? originalSuffix : options.suffix} onChange={(event) => { if (original) setOriginalSuffix(event.target.value); else change({ suffix: event.target.value }); }} disabled={busy} maxLength={40} /></label>{!original && <label className="field">文字水印（可选）<input aria-label="文字水印" placeholder="例如 © Your Name" value={options.watermark} onChange={(event) => change({ watermark: event.target.value })} disabled={busy} maxLength={120} /></label>}
+      <p className="panel-note">{original ? '下载保留的原始文件字节及原始 EXIF，不包含应用内调整或新增元数据，不生成 XMP。多张照片打包为 ZIP。' : '导出包含全部调整和裁剪，原图保持不变。多张照片打包为 ZIP。输出为浏览器 sRGB 图像，不保留原始 EXIF；原尺寸最多支持 3200 万像素。'}</p>
       {error && <p role="alert" className="inline-error">{error}</p>}
       {busy && <div className="export-progress"><progress value={progress} max={photos.length} /><span>正在处理 {progress} / {photos.length}</span></div>}
     </div><footer className="modal-footer"><button className="button" onClick={onClose} disabled={busy}>取消</button><button className="button primary" onClick={() => void startExport()} disabled={busy || !photos.length}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{busy ? '正在导出…' : `导出 ${photos.length} 张照片`}</button></footer>
