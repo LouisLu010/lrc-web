@@ -5,9 +5,9 @@ import type { PhotoRecord } from '../src/types';
 type Direction = 'left-right' | 'top-bottom';
 type Mode = 'full' | 'split';
 const root = (page: Page) => page.locator('.comparison');
-const before = (page: Page) => page.locator('.comparison-before canvas');
-const after = (page: Page) => page.locator('.comparison-after canvas');
-const main = (page: Page) => page.locator('.image-positioner > canvas');
+const before = (page: Page) => page.locator('.comparison-before .photo-canvas');
+const after = (page: Page) => page.locator('.comparison-after .photo-canvas');
+const main = (page: Page) => page.locator('.image-positioner > .photo-canvas');
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const photoButton = (page: Page, name: string) => button(page, `切换到 ${name}`);
 const files = ['comparison-coordinates.png', 'comparison-other.png'];
@@ -101,7 +101,7 @@ async function screenshotPixels(page: Page, direction: Direction, mode: Mode, zo
     const screen = drawing.getImageData(0, 0, buffer.width, buffer.height).data;
     const comparison = document.querySelector('.comparison')!; const viewport = comparison.getBoundingClientRect();
     const labels = [...comparison.querySelectorAll('.comparison-label')].map(element => element.getBoundingClientRect());
-    const canvases = [...comparison.querySelectorAll('canvas')].map(element => element as HTMLCanvasElement);
+    const canvases = [...comparison.querySelectorAll('.photo-canvas')].map(element => element as HTMLCanvasElement);
     const sources = canvases.map(canvas => ({ width: canvas.width, height: canvas.height, pixels: canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data }));
     const panes = [...comparison.querySelectorAll('.comparison-pane')].map(element => element.getBoundingClientRect());
     const counts = [0, 0]; const blanks = [0, 0]; const mismatches: unknown[] = [];
@@ -161,7 +161,7 @@ test('four comparison layouts show exact whole-viewport coordinates without rere
   await layout(page, 'left-right', 'full'); const initial = [await digest(before(page)), await digest(after(page))]; const handles = [await before(page).elementHandle(), await after(page).elementHandle()];
   await root(page).evaluate(element => {
     const observer = new MutationObserver(mutations => element.setAttribute('data-e2e-renders', String(Number(element.getAttribute('data-e2e-renders') ?? 0) + mutations.length)));
-    element.querySelectorAll('canvas').forEach(canvas => observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height', 'data-ready'] }));
+    element.querySelectorAll('.photo-canvas').forEach(canvas => observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height', 'data-ready'] }));
   });
   for (const direction of ['left-right', 'top-bottom'] as const) for (const mode of ['full', 'split'] as const) {
     await layout(page, direction, mode); await screenshotPixels(page, direction, mode, 1, { x: 0, y: 0 }, `/tmp/lrc-qa/develop-comparison-${direction}-${mode}.png`);

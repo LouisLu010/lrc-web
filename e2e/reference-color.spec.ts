@@ -9,9 +9,9 @@ const palettes = [['#000000', '#808080', '#ffff00', '#00ffff'], ['#ff0000', '#00
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const photoButton = (page: Page, name: string) => button(page, `切换到 ${name}`);
 const filmReference = (page: Page, name: string) => page.locator('.filmstrip').getByRole('button', { name: `设为参考照片：${name}`, exact: true });
-const canvas = (page: Page, side: Side) => page.locator(side === 'reference' ? '.reference-photo-positioner > canvas' : '.reference-active-pane .image-positioner > canvas');
+const canvas = (page: Page, side: Side) => page.locator(side === 'reference' ? '.reference-photo-positioner > .photo-canvas' : '.reference-active-pane .image-positioner > .photo-canvas');
 const frame = (page: Page, side: Side) => page.locator(side === 'reference' ? '.reference-photo-frame' : '.reference-active-frame');
-const main = (page: Page) => page.locator('.image-positioner > canvas');
+const main = (page: Page) => page.locator('.image-positioner > .photo-canvas');
 const selector = (page: Page) => page.getByRole('combobox', { name: '颜色读数格式', exact: true });
 const empty = [['--', '--'], ['--', '--'], ['--', '--']];
 const rgb = (pixel: number[] | null) => pixel ? pixel.slice(0, 3).map(value => `${(value / 255 * 100).toFixed(1)}%`) : ['--', '--', '--'];
@@ -114,7 +114,7 @@ test('mask and retouch drawing disables readouts and returning to Adjust restore
 
 test('continuous pointer moves, layout and zoom do not redraw either PhotoCanvas or write history', async ({ page }) => {
   const errors = watchErrors(page); await prepare(page); const original = await records(page); await verifyPixels(page, 'reference');
-  await page.evaluate(() => { const probe = window as typeof window & { e2ePhotoDraws: number }; probe.e2ePhotoDraws = 0; const original = CanvasRenderingContext2D.prototype.drawImage; CanvasRenderingContext2D.prototype.drawImage = function (...args: Parameters<typeof original>) { if (this.canvas.matches('.reference-photo-positioner > canvas, .reference-active-pane .image-positioner > canvas')) probe.e2ePhotoDraws++; return Reflect.apply(original, this, args); }; });
+  await page.evaluate(() => { const probe = window as typeof window & { e2ePhotoDraws: number }; probe.e2ePhotoDraws = 0; const original = CanvasRenderingContext2D.prototype.drawImage; CanvasRenderingContext2D.prototype.drawImage = function (...args: Parameters<typeof original>) { if (this.canvas.matches('.reference-photo-positioner > .photo-canvas, .reference-active-pane .image-positioner > .photo-canvas')) probe.e2ePhotoDraws++; return Reflect.apply(original, this, args); }; });
   for (const side of ['reference', 'active'] as const) { const box = (await canvas(page, side).boundingBox())!; for (let index = 0; index < 20; index++) await page.mouse.move(box.x + box.width * (0.2 + index / 40), box.y + box.height * (0.25 + index / 50)); }
   await button(page, '放大参考照片').click(); await button(page, '放大当前照片').click(); await button(page, '参考照片上下排列').click(); await button(page, '参考照片左右排列').click(); await button(page, '参考照片适合窗口').click(); await button(page, '当前照片适合窗口').click(); await verifyPixels(page, 'reference');
   expect(await page.evaluate(() => (window as typeof window & { e2ePhotoDraws: number }).e2ePhotoDraws)).toBe(0); expect(await records(page)).toEqual(original); expect(errors).toEqual([]);

@@ -5,7 +5,7 @@ import { createCfaDng } from '../src/lib/raw/cfa-dng.fixture';
 if (process.env.RAW_E2E_BASE_URL) test.use({ baseURL: process.env.RAW_E2E_BASE_URL });
 
 async function pixel(page: Page) {
-  const canvas = page.locator('.image-positioner canvas');
+  const canvas = page.locator('.image-positioner .photo-canvas');
   await expect(canvas).toHaveAttribute('data-ready', 'true');
   return canvas.evaluate((element) => {
     const image = element as HTMLCanvasElement;
@@ -47,7 +47,7 @@ test('real PNG imports normalize empty and generic MIME metadata while preservin
     { name: 'generic-mime.png', mime: 'image/png', originalMime: 'application/octet-stream', width: 24, height: 16 },
   ]));
   await page.getByRole('button', { name: '查看 empty-mime.png', exact: true }).dblclick();
-  const canvas = page.locator('.image-positioner canvas');
+  const canvas = page.locator('.image-positioner .photo-canvas');
   await expect(canvas).toHaveAttribute('data-ready', 'true');
   await expect.poll(() => canvas.evaluate(element => [...(element as HTMLCanvasElement).getContext('2d')!.getImageData(12, 8, 1, 1).data])).toEqual([65, 115, 157, 255]);
   await page.getByRole('button', { name: '切换到 generic-mime.png', exact: true }).click();
