@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { defaultParametricCurve, isNeutralParametricCurve, moveParametricSplit, normalizeParametricCurve, parametricCurveLookup, type ParametricCurve as Settings } from '../lib/parametric-curve';
+import type { EditIntent } from '../lib/edit-intent';
 import { Slider } from './Controls';
 import './parametric-curve.css';
 
 interface Props {
   settings: Settings;
-  onChange: (settings: Settings, gesture: boolean, label?: string) => void;
+  onChange: (settings: Settings, label: string, intent?: EditIntent) => void;
 }
 type Region = 'shadows' | 'darks' | 'lights' | 'highlights';
 type Split = 'shadowSplit' | 'midtoneSplit' | 'highlightSplit';
@@ -25,6 +26,7 @@ interface Draft {
   split?: Split;
   startY: number;
   startValue: number;
+  requestedValue: number;
 }
 
 export function ParametricCurve({ settings, onChange }: Props) {
@@ -56,7 +58,8 @@ export function ParametricCurve({ settings, onChange }: Props) {
     if (!split && point.y > 160) return;
     const index = point.x < source.shadowSplit ? 0 : point.x < source.midtoneSplit ? 1 : point.x < source.highlightSplit ? 2 : 3;
     const nextRegion = targetRegion ?? REGIONS[index].id;
-    const gesture: Draft = { base: settings, value: source, pointer: event.pointerId, element: svg.current, startY: point.y, startValue: source[nextRegion], ...(split ? { split } : { region: nextRegion }) };
+    const startValue = source[split ?? nextRegion];
+    const gesture: Draft = { base: settings, value: source, pointer: event.pointerId, element: svg.current, startY: point.y, startValue, requestedValue: startValue, ...(split ? { split } : { region: nextRegion }) };
     if (!split) setRegion(nextRegion);
     drag.current = gesture; setDraft(gesture);
     event.currentTarget.focus(); svg.current.setPointerCapture(event.pointerId);
@@ -67,21 +70,22 @@ export function ParametricCurve({ settings, onChange }: Props) {
     if (gesture.base !== settings) { cancel(); return; }
     event.preventDefault();
     const point = position(event);
-    const value = gesture.split ? moveParametricSplit(gesture.value, gesture.split, Math.round(point.x)) : normalizeParametricCurve({ ...gesture.value, [gesture.region!]: Math.round(gesture.startValue + (gesture.startY - point.y) / 160 * 200) });
-    const next = { ...gesture, value }; drag.current = next; setDraft(next);
+    const requestedValue = gesture.split ? Math.round(point.x) : Math.round(gesture.startValue + (gesture.startY - point.y) / 160 * 200);
+    const value = gesture.split ? moveParametricSplit(gesture.value, gesture.split, requestedValue) : normalizeParametricCurve({ ...gesture.value, [gesture.region!]: requestedValue });
+    const next = { ...gesture, value, requestedValue }; drag.current = next; setDraft(next);
   };
   const finish = (event: PointerEvent<SVGSVGElement>, commit: boolean) => {
     const gesture = drag.current;
     if (!gesture || gesture.pointer !== event.pointerId) return;
     cancel();
-    if (commit && gesture.base === settings && JSON.stringify(gesture.value) !== JSON.stringify(source)) onChange(gesture.value, true);
+    if (commit && gesture.base === settings && gesture.requestedValue !== gesture.startValue) onChange(gesture.value, '绘制参数曲线', gesture.split ? { kind: 'parametricSplit', split: gesture.split, value: gesture.requestedValue } : { kind: 'paths', paths: [`parametricCurve.${gesture.region!}`] });
   };
   const changeRegion = (id: Region, value: number) => {
     cancel(); setRegion(id);
-    onChange(normalizeParametricCurve({ ...source, [id]: value }), false, `参数曲线：${REGIONS.find(item => item.id === id)!.label}`);
+    onChange(normalizeParametricCurve({ ...source, [id]: value }), `参数曲线：${REGIONS.find(item => item.id === id)!.label}`, { kind: 'paths', paths: [`parametricCurve.${id}`] });
   };
   const changeSplit = (id: Split, value: number) => {
-    cancel(); onChange(moveParametricSplit(source, id, value), false, `参数曲线：${SPLITS.find(item => item.id === id)!.label}`);
+    cancel(); onChange(moveParametricSplit(source, id, value), `参数曲线：${SPLITS.find(item => item.id === id)!.label}`, { kind: 'parametricSplit', split: id, value });
   };
   const handleKey = (event: KeyboardEvent<SVGElement>, targetRegion = region, split?: Split) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && drag.current) {
@@ -108,7 +112,7 @@ export function ParametricCurve({ settings, onChange }: Props) {
       <rect y="160" width="240" height="20" fill="#151518" />
       {SPLITS.map(item => <g key={item.id} className="parametric-split-handle" role="slider" tabIndex={0} aria-label={`参数曲线${item.label}手柄`} aria-valuenow={visible[item.id]} aria-valuemin={splitRange(item.id).min} aria-valuemax={splitRange(item.id).max} data-testid={`parametric-split-${item.id}`} transform={`translate(${visible[item.id] * 2.4}, 160)`} onPointerDown={event => begin(event, undefined, item.id)} onKeyDown={event => handleKey(event, region, item.id)}><rect x="-12" y="0" width="24" height="20" fill="transparent" /><path d="M 0 1 L -5 8 L -5 13 L 5 13 L 5 8 Z" /></g>)}
     </svg>
-    <div className="parametric-curve-status"><span>{REGIONS.find(item => item.id === region)!.label} {visible[region] > 0 ? '+' : ''}{visible[region]} · {isNeutralParametricCurve(visible) ? '线性' : '自定义'}</span><button type="button" aria-label="重置参数曲线" onClick={() => { cancel(); onChange(defaultParametricCurve(), true); }}>重置</button></div>
+    <div className="parametric-curve-status"><span>{REGIONS.find(item => item.id === region)!.label} {visible[region] > 0 ? '+' : ''}{visible[region]} · {isNeutralParametricCurve(visible) ? '线性' : '自定义'}</span><button type="button" aria-label="重置参数曲线" onClick={() => { cancel(); onChange(defaultParametricCurve(), '绘制参数曲线', { kind: 'paths', paths: ['parametricCurve'] }); }}>重置</button></div>
     <div className="parametric-region-sliders">{[...REGIONS].reverse().map(item => <Slider key={item.id} label={`参数曲线${item.label}`} value={visible[item.id]} min={-100} max={100} onChange={value => changeRegion(item.id, value)} />)}</div>
     <div className="parametric-split-sliders"><p>色调区域分界</p>{SPLITS.map(item => <Slider key={item.id} label={`参数曲线${item.label}`} value={visible[item.id]} {...splitRange(item.id)} reset={defaultParametricCurve()[item.id]} onChange={value => changeSplit(item.id, value)} />)}</div>
     <p id={hintId} className="parametric-curve-hint">上下拖动调整区域 · 拖动底部手柄改变分界 · 方向键微调 · Esc 取消拖动</p>

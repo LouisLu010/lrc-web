@@ -10,7 +10,7 @@ import * as imageEngine from '../lib/image-engine';
 import { exportPhotos } from '../lib/export';
 import { createLocalMask } from '../lib/local-masks';
 import { MAX_PRESET_FILE_BYTES, parseUserPresets, PresetLibrarySizeError, serializeUserPresets } from '../lib/user-presets';
-import type { Photo, Preset } from '../types';
+import type { EditSettings, Photo, Preset } from '../types';
 
 vi.mock('../lib/storage', () => ({ loadCatalog: vi.fn(), saveCatalogChanges: vi.fn() }));
 vi.mock('../lib/catalog-archive', async importOriginal => ({ ...await importOriginal<typeof import('../lib/catalog-archive')>(), readCatalogArchive: vi.fn(), createCatalogArchive: vi.fn() }));
@@ -44,6 +44,217 @@ beforeEach(() => {
   vi.mocked(archive.createCatalogArchive).mockReset().mockResolvedValue(new Blob(['backup']));
 });
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; container?.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe('batch edit sessions', () => {
+  async function mountBatch() {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo('a'), photo('b'), photo('c')], albums: [], presets: [], revision: 4 });
+    await mount();
+  }
+
+  it('keeps batch undo and redo on the original targets after selection changes', async () => {
+    await mountBatch();
+    await act(async () => { expect(current.editPhotos(['a', 'b', 'a'], () => ({ exposure: 1 }), 'Exposure')).toBe(true); current.setSelectedId('c'); });
+    expect(current.activePhoto?.historyIndex).toBe(0); expect(current.canUndo).toBe(true);
+    await act(async () => { current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]); expect(current.canRedo).toBe(true); expect(current.canUndo).toBe(false);
+    await act(async () => { current.redo(); await current.backupCatalog(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 1, 0]); expect(current.selectedId).toBe('c');
+    const saved = vi.mocked(storage.saveCatalogChanges).mock.calls.at(-1)![0];
+    expect(saved.upserts?.map(item => item.id)).toEqual(['a', 'b']); expect(saved.expectedRevision).toBe(4);
+  });
+
+  it('records later single-photo edits, reset, and snapshot restoration as distinct commands', async () => {
+    await mountBatch();
+    await act(async () => {
+      current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure');
+      current.setSelectedId('c'); current.updateEdits({ contrast: 20 }, 'Contrast'); current.createSnapshot('Contrast');
+      current.resetEdits();
+    });
+    expect(current.activePhoto?.edits.contrast).toBe(0);
+    await act(async () => { current.undo(); }); expect(current.activePhoto?.edits.contrast).toBe(20);
+    await act(async () => { current.undo(); }); expect(current.activePhoto?.edits.contrast).toBe(0);
+    await act(async () => { current.undo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+    await act(async () => { expect(current.restoreSnapshot(current.activePhoto!.snapshots![0].id)).toBe(true); });
+    expect(current.activePhoto?.edits.contrast).toBe(20); expect(current.canRedo).toBe(false);
+    await act(async () => { current.undo(); }); expect(current.activePhoto?.edits.contrast).toBe(0);
+  });
+
+  it('applies to other targets when the source is unchanged and rejects missing targets or resolver errors atomically', async () => {
+    await mountBatch();
+    await act(async () => { current.setSelectedId('b'); current.updateEdits({ exposure: 1 }, 'Initial'); });
+    await act(async () => { expect(current.editPhotos(['a', 'b'], () => ({ exposure: 0 }), 'Sync')).toBe(true); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+    const before = current.photos;
+    await act(async () => {
+      expect(current.editPhotos(['a', 'missing'], () => ({ exposure: 2 }), 'Sync')).toBe(false);
+      expect(current.editPhotos(['a', 'b'], (edits, item) => { edits.hsl.red.hue = 20; if (item.id === 'b') throw new Error('Mask limit reached'); return { hsl: edits.hsl }; }, 'Masks')).toBe(false);
+    });
+    expect(current.photos).toBe(before); expect(current.error).toBe('Mask limit reached');
+    await act(async () => { current.undo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 1, 0]);
+  });
+
+  it('coalesces only the same command key and keeps explicit gestures separate', async () => {
+    await mountBatch();
+    await act(async () => {
+      current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure', { coalesceKey: 'exposure:a' });
+      current.editPhotos(['b', 'a'], () => ({ exposure: 2 }), 'Exposure', { coalesceKey: 'exposure:a' });
+      current.editPhotos(['a', 'b'], () => ({ exposure: 3 }), 'Exposure', { coalesceKey: false });
+    });
+    expect(current.photos[0].history).toHaveLength(3);
+    await act(async () => { current.undo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([2, 2, 0]);
+    await act(async () => { current.undo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+  });
+
+  it.each(['external', 'delete'] as const)('invalidates the batch after %s changes without falling back to a partial undo', async change => {
+    await mountBatch();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); });
+    await act(async () => {
+      if (change === 'delete') await current.removePhotos(['b']);
+      else current.setPhotos(photos => photos.map(item => item.id === 'b' ? catalog.applyPhotoEdits(item, { exposure: 2 }, 'Exposure') : item));
+      current.setSelectedId('a'); current.undo();
+    });
+    expect(current.photos[0].edits.exposure).toBe(1); expect(current.canUndo).toBe(false); expect(current.canRedo).toBe(false);
+    await act(async () => { current.restoreHistory(0); current.redo(); });
+    expect(current.photos[0].edits.exposure).toBe(1);
+  });
+
+  it('keeps metadata changes outside the edit timeline', async () => {
+    await mountBatch();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); current.updatePhoto('b', { rating: 5 }); current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]); expect(current.photos[1].rating).toBe(5);
+  });
+
+  it('retains one complete in-memory batch after a save failure and saves its undo on retry', async () => {
+    await mountBatch(); vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(new Error('Quota'));
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); await expect(current.backupCatalog()).rejects.toThrow('pending'); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 1, 0]); expect(current.canUndo).toBe(true); expect(current.saveState).toBe('error');
+    await act(async () => { current.undo(); await current.backupCatalog(); });
+    const writes = vi.mocked(storage.saveCatalogChanges).mock.calls;
+    expect(writes).toHaveLength(2); expect(writes[1][0].upserts?.map(item => item.edits.exposure)).toEqual([0, 0]); expect(writes[1][0].expectedRevision).toBe(4);
+    expect(current.saveState).toBe('saved');
+  });
+
+  it('blocks batch edits and undo after a catalog revision conflict', async () => {
+    await mountBatch(); vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Conflict'), { name: 'CatalogConflictError' }));
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); await expect(current.backupCatalog()).rejects.toThrow('pending'); current.undo(); expect(current.editPhotos(['a', 'b'], () => ({ exposure: 2 }), 'Exposure')).toBe(false); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 1, 0]); expect(current.canUndo).toBe(false); expect(current.canRedo).toBe(false);
+    expect(storage.saveCatalogChanges).toHaveBeenCalledOnce();
+  });
+
+  it('restores persisted single-photo history after a fresh mount', async () => {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [catalog.applyPhotoEdits(photo('a'), { exposure: 1 }, 'Exposure')], albums: [], presets: [] });
+    await mount(); expect(current.canUndo).toBe(true);
+    await act(async () => { current.undo(); }); expect(current.activePhoto?.edits.exposure).toBe(0); expect(current.canRedo).toBe(true);
+  });
+
+  it('continues undo into loaded history after undoing new commands and discards the former batch redo on every target', async () => {
+    const loaded = catalog.applyPhotoEdits(photo('a'), { exposure: 1 }, 'Exposure', 1);
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [loaded, photo('b')], albums: [], presets: [] });
+    await mount();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ contrast: 20 }), 'Contrast'); current.undo(); });
+    expect(current.canUndo).toBe(true); expect(current.canRedo).toBe(true);
+    await act(async () => { current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0]); expect(current.photos.map(item => item.history.length)).toEqual([2, 1]);
+    await act(async () => { current.redo(); current.redo(); });
+    expect(current.photos.map(item => item.edits.contrast)).toEqual([0, 0]); expect(current.photos[0].edits.exposure).toBe(1);
+    expect(current.canRedo).toBe(false);
+  });
+
+  it('updates availability when choosing the already active history entry clears the session', async () => {
+    await mountBatch();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); current.setSelectedId('c'); });
+    expect(current.canUndo).toBe(true);
+    await act(async () => { current.restoreHistory(0); });
+    expect(current.canUndo).toBe(false); expect(current.canRedo).toBe(false);
+  });
+
+  it('keeps loaded archive history immediately available and preserves session undo after a rejected archive', async () => {
+    await mountBatch();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); });
+    vi.mocked(archive.readCatalogArchive).mockRejectedValueOnce(new Error('Bad archive'));
+    await act(async () => { await expect(current.restoreCatalog(new Blob())).rejects.toThrow('Bad archive'); current.setSelectedId('c'); current.undo(); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+    vi.mocked(archive.readCatalogArchive).mockResolvedValueOnce({ photos: [catalog.applyPhotoEdits(photo('restored'), { exposure: 2 }, 'Exposure')], albums: [] });
+    await act(async () => { await current.restoreCatalog(new Blob()); });
+    expect(current.activePhoto?.edits.exposure).toBe(2); expect(current.canUndo).toBe(true);
+    await act(async () => { current.undo(); }); expect(current.activePhoto?.edits.exposure).toBe(0); expect(current.canRedo).toBe(true);
+  });
+});
+
+describe('asynchronous batch edits', () => {
+  async function mountBatch() {
+    vi.mocked(storage.loadCatalog).mockResolvedValueOnce({ photos: [photo('a'), photo('b'), photo('c')], albums: [], presets: [] });
+    await mount();
+  }
+
+  it('captures deduplicated targets, computes each suggestion, and publishes once after all complete', async () => {
+    await mountBatch(); const pending = deferred<Partial<EditSettings>>(); const ids = ['a', 'b', 'a'];
+    const producer = vi.fn(async (target: Photo) => target.id === 'a' ? pending.promise : { exposure: 2 });
+    let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { operation = current.runAsyncEdits(ids, producer, 'Auto'); current.setSelectedId('c'); ids.push('c'); });
+    expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+    await act(async () => { pending.resolve({ exposure: 1 }); expect(await operation).toBe('applied'); });
+    expect(producer).toHaveBeenCalledTimes(2); expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2, 0]); expect(current.selectedId).toBe('c');
+    await act(async () => { current.undo(); }); expect(current.photos.map(item => item.edits.exposure)).toEqual([0, 0, 0]);
+  });
+
+  it.each(['edit', 'no-op', 'undo', 'redo', 'restore', 'snapshot', 'archive', 'delete', 'newer'] as const)('ignores old results after a later %s', async change => {
+    await mountBatch();
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); if (change === 'snapshot') current.createSnapshot('Saved'); });
+    const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { operation = current.runAsyncEdits(['a', 'b'], async () => pending.promise, 'Auto'); });
+    await act(async () => {
+      if (change === 'edit') current.updateEdits({ exposure: 2 }, 'Exposure');
+      else if (change === 'no-op') current.updateEdits({ exposure: 1 }, 'Exposure');
+      else if (change === 'undo') current.undo();
+      else if (change === 'redo') { current.undo(); current.redo(); }
+      else if (change === 'restore') current.restoreHistory(0);
+      else if (change === 'snapshot') current.restoreSnapshot(current.photos[0].snapshots![0].id);
+      else if (change === 'archive') await current.restoreCatalog(new Blob(['archive']));
+      else if (change === 'delete') await current.removePhotos(['b']);
+      else expect(await current.runAsyncEdits(['a', 'b'], async () => ({ exposure: 3 }), 'New auto')).toBe('applied');
+    });
+    const before = current.photos;
+    await act(async () => { pending.resolve({ exposure: 4 }); expect(await operation).toBe('stale'); });
+    expect(current.photos).toBe(before);
+  });
+
+  it('allows metadata changes during computation without replacing the metadata or cancelling the batch', async () => {
+    await mountBatch(); const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { operation = current.runAsyncEdits(['a', 'b'], async target => target.id === 'a' ? pending.promise : { exposure: 2 }, 'Auto'); current.updatePhoto('a', { rating: 5 }); });
+    await act(async () => { pending.resolve({ exposure: 1 }); expect(await operation).toBe('applied'); });
+    expect(current.photos[0].rating).toBe(5); expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 2, 0]);
+  });
+
+  it('keeps every target unchanged when one producer fails and reports no-op or missing requests', async () => {
+    await mountBatch(); const before = current.photos;
+    await act(async () => { expect(await current.runAsyncEdits(['a', 'b'], async target => { if (target.id === 'b') throw new Error('Decode failed'); return { exposure: 2 }; }, 'Auto')).toBe('failed'); });
+    expect(current.photos).toBe(before); expect(current.error).toBe('Decode failed');
+    await act(async () => {
+      expect(await current.runAsyncEdits(['a', 'b'], async () => ({ exposure: 0 }), 'Auto')).toBe('unchanged');
+      expect(await current.runAsyncEdits([], async () => ({ exposure: 1 }), 'Auto')).toBe('unchanged');
+      expect(await current.runAsyncEdits(['a', 'missing'], async () => ({ exposure: 1 }), 'Auto')).toBe('failed');
+    });
+    expect(current.photos).toBe(before); expect(current.canUndo).toBe(false);
+  });
+
+  it.each(['resolve', 'reject'] as const)('discards an unmounted producer that later %s', outcome => {
+    return (async () => {
+      await mountBatch(); const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+      await act(async () => { operation = current.runAsyncEdits(['a', 'b'], async () => pending.promise, 'Auto'); root!.unmount(); root = undefined; });
+      if (outcome === 'resolve') pending.resolve({ exposure: 2 }); else pending.reject(new Error('Decode failed'));
+      expect(await operation).toBe('stale'); expect(storage.saveCatalogChanges).not.toHaveBeenCalled();
+    })();
+  });
+
+  it('does not overwrite a revision conflict error with late asynchronous errors', async () => {
+    await mountBatch(); const pending = deferred<Partial<EditSettings>>(); let operation!: ReturnType<typeof current.runAsyncEdits>;
+    await act(async () => { current.editPhotos(['a', 'b'], () => ({ exposure: 1 }), 'Exposure'); operation = current.runAsyncEdits(['a', 'b'], async () => pending.promise, 'Auto'); });
+    vi.mocked(storage.saveCatalogChanges).mockRejectedValueOnce(Object.assign(new Error('Conflict'), { name: 'CatalogConflictError' }));
+    await act(async () => { await expect(current.backupCatalog()).rejects.toThrow('pending'); pending.reject(new Error('Late decode failure')); expect(await operation).toBe('stale'); });
+    expect(current.error).toContain('另一个标签页'); expect(current.photos.map(item => item.edits.exposure)).toEqual([1, 1, 0]);
+  });
+});
 
 describe('catalog restoration transaction boundary', () => {
   it('publishes photos and collections only after the complete transaction commits', async () => {

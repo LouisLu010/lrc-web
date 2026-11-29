@@ -13,6 +13,7 @@ import { RetouchPanel } from './RetouchPanel';
 import { MaskPanel } from './MaskPanel';
 import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
 import { defaultDetailSettings, type DetailSettings } from '../lib/detail';
+import type { EditIntent } from '../lib/edit-intent';
 
 export type EditTool = 'adjust' | 'crop' | 'mask' | 'retouch';
 export const COLOR_LABELS: { value: ColorLabel; name: string; color: string }[] = [
@@ -28,7 +29,7 @@ interface Props {
   histogram: HistogramData | null;
   tool: EditTool;
   onTool: (tool: EditTool) => void;
-  onEdit: (patch: Partial<EditSettings>, label: string) => void;
+  onEdit: (patch: Partial<EditSettings>, label: string, intent?: EditIntent) => void;
   onMetadata: (patch: Partial<PhotoRecord>) => void;
   onAuto: () => void;
   onReset: () => void;
@@ -56,7 +57,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
   const edits = photo?.edits ?? defaultEdits();
   const editNumber = (key: keyof EditSettings, label: string) => (value: number) => onEdit({ [key]: value }, label);
   const detail = { ...defaultDetailSettings(), ...edits.detail };
-  const editDetail = (key: keyof DetailSettings, label: string) => (value: number) => onEdit({ detail: { ...detail, [key]: value } }, label);
+  const editDetail = (key: keyof DetailSettings, label: string) => (value: number) => onEdit({ detail: { ...detail, [key]: value } }, label, { kind: 'paths', paths: [`detail.${key}`] });
 
   return <aside className="inspector" aria-label="照片调整面板">
     <Histogram data={histogram} photo={photo} />
@@ -72,7 +73,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           settings={retouchBrush} onSettings={onRetouchBrush} source={retouchSource}
           sampling={retouchSampling} onSamplingChange={onRetouchSampling}
           strokes={edits.retouches} selectedId={retouchId} onSelect={onRetouchSelect}
-          onDelete={(id) => onEdit({ retouches: edits.retouches.filter(stroke => stroke.id !== id) }, '删除修复笔触')}
+          onDelete={(id) => onEdit({ retouches: edits.retouches.filter(stroke => stroke.id !== id) }, '删除修复笔触', { kind: 'retouch-remove', id })}
           onClear={() => onEdit({ retouches: [] }, '清除所有修复')}
         />}
         {tool === 'crop' && !library && <Panel title="裁剪与拉直">
@@ -81,7 +82,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <Slider label="拉直角度" value={edits.straighten} min={-45} max={45} step={0.1} onChange={editNumber('straighten', '拉直')} />
           <div className="button-row"><button className="button" onClick={() => onEdit({ rotation: (edits.rotation - 90 + 360) % 360 }, '逆时针旋转')} title="逆时针旋转"><RotateCcw size={15} /></button><button className="button" onClick={() => onEdit({ rotation: (edits.rotation + 90) % 360 }, '顺时针旋转')} title="顺时针旋转"><RotateCw size={15} /></button><button className="button" onClick={() => onEdit({ flipHorizontal: !edits.flipHorizontal }, '水平翻转')} title="水平翻转"><FlipHorizontal2 size={15} /></button><button className="button" onClick={() => { onCropReset(); onEdit({ crop: null, straighten: 0, rotation: 0, flipHorizontal: false }, '重置裁剪'); }}>重置</button></div>
         </Panel>}
-        {tool === 'mask' && !library && <MaskPanel masks={edits.masks} selectedId={maskId} onSelect={onMask} onChange={(masks, label) => onEdit({ masks }, label)} />}
+        {tool === 'mask' && !library && <MaskPanel masks={edits.masks} selectedId={maskId} onSelect={onMask} onChange={(masks, label, intent) => onEdit({ masks }, label, intent)} />}
         <Panel title={library ? '快速修改照片' : '基本'} action={<button className="text-button" onClick={onAuto}><WandSparkles size={12} />自动</button>}>
           <div className="treatment-row"><span className="muted">处理方式</span><div className="segmented"><button className={!edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: false }, '彩色')}>彩色</button><button className={edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: true }, '黑白')}>黑白</button></div></div>
           <div className="profile-row"><span className="muted">配置文件</span><span>标准 sRGB</span><span className="tiny-dot" /></div>
@@ -108,15 +109,15 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
               <button type="button" aria-label="点曲线模式" aria-pressed={curveMode === 'point'} className={curveMode === 'point' ? 'active' : ''} onClick={() => setCurveMode('point')}>点曲线</button>
               <button type="button" aria-label="参数曲线模式" aria-pressed={curveMode === 'parametric'} className={curveMode === 'parametric' ? 'active' : ''} onClick={() => setCurveMode('parametric')}>参数曲线</button>
             </div>
-            {curveMode === 'point' ? <ToneCurve key={photo.id} points={edits.curve} channels={edits.channelCurves} onChange={(channel, points, gesture) => onEdit(channel === 'rgb' ? { curve: points } : { channelCurves: { ...edits.channelCurves, [channel]: points } }, `${gesture ? '绘制曲线' : '色调曲线'}：${channel === 'rgb' ? 'RGB' : channel === 'red' ? '红色' : channel === 'green' ? '绿色' : '蓝色'}`)} /> :
-              <ParametricCurve key={photo.id} settings={edits.parametricCurve} onChange={(parametricCurve, gesture, label) => onEdit({ parametricCurve }, gesture ? '绘制参数曲线' : label ?? '参数曲线')} />}
+            {curveMode === 'point' ? <ToneCurve key={photo.id} points={edits.curve} channels={edits.channelCurves} onChange={(channel, points, gesture) => onEdit(channel === 'rgb' ? { curve: points } : { channelCurves: { ...edits.channelCurves, [channel]: points } }, `${gesture ? '绘制曲线' : '色调曲线'}：${channel === 'rgb' ? 'RGB' : channel === 'red' ? '红色' : channel === 'green' ? '绿色' : '蓝色'}`, { kind: 'paths', paths: [channel === 'rgb' ? 'curve' : `channelCurves.${channel}`] })} /> :
+              <ParametricCurve key={photo.id} settings={edits.parametricCurve} onChange={(parametricCurve, label, intent) => onEdit({ parametricCurve }, label, intent)} />}
           </Panel>
           <Panel title="颜色混合器 · HSL" defaultOpen={false}>
             <div className="hsl-channels">{HSL_CHANNELS.map((channel, index) => <button key={channel} className={channel === hslChannel ? 'selected' : ''} style={{ background: CHANNEL_COLORS[index] }} aria-label={`${CHANNEL_NAMES[index]}色通道`} title={`${CHANNEL_NAMES[index]}色`} onClick={() => setHslChannel(channel)} />)}</div>
-            {(['hue', 'saturation', 'luminance'] as const).map((key, index) => <Slider key={key} label={['分色色相', '分色饱和度', '分色明亮度'][index]} value={edits.hsl[hslChannel][key]} onChange={(value) => onEdit({ hsl: { ...edits.hsl, [hslChannel]: { ...edits.hsl[hslChannel], [key]: value } } }, '颜色混合器')} />)}
+            {(['hue', 'saturation', 'luminance'] as const).map((key, index) => <Slider key={key} label={['分色色相', '分色饱和度', '分色明亮度'][index]} value={edits.hsl[hslChannel][key]} onChange={(value) => onEdit({ hsl: { ...edits.hsl, [hslChannel]: { ...edits.hsl[hslChannel], [key]: value } } }, '颜色混合器', { kind: 'paths', paths: [`hsl.${hslChannel}.${key}`] })} />)}
           </Panel>
-          <ColorGradingPanel value={edits.colorGrading} onChange={(colorGrading, label) => onEdit({ colorGrading }, label)} />
-          <TransformPanel value={edits.perspective} onChange={(perspective, label) => onEdit({ perspective }, label)} />
+          <ColorGradingPanel value={edits.colorGrading} onChange={(colorGrading, label, intent) => onEdit({ colorGrading }, label, intent)} />
+          <TransformPanel value={edits.perspective} onChange={(perspective, label, intent) => onEdit({ perspective }, label, intent)} />
           <div className="detail-adjustments"><Panel title="细节" defaultOpen={false}>
             <div className="section-label"><span>锐化</span></div>
             <Slider label="锐化" value={edits.sharpness} min={0} max={150} onChange={editNumber('sharpness', '锐化')} />

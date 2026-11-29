@@ -142,13 +142,13 @@ export function releasePhoto(photo: Photo): void {
   if (photo.url.startsWith('blob:')) URL.revokeObjectURL(photo.url);
 }
 
-export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, label: string, now = Date.now()): Photo {
+export function applyPhotoEdits(photo: Photo, patch: Partial<EditSettings>, label: string, now = Date.now(), options: { coalesce?: boolean } = {}): Photo {
   const edits = structuredClone({ ...photo.edits, ...patch });
   if (JSON.stringify(edits) === JSON.stringify(photo.edits)) return photo;
   const history = photo.history.slice(0, photo.historyIndex + 1);
   const last = history.at(-1);
   const completedGesture = label === '绘制蒙版' || label === '移动蒙版' || label === '绘制参数曲线' || label.startsWith('绘制曲线：');
-  const canCoalesce = !completedGesture && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
+  const canCoalesce = (options.coalesce ?? !completedGesture) && photo.historyIndex === photo.history.length - 1 && history.length > 1 && last?.label === label && now - last.timestamp <= 800 && now >= last.timestamp;
   const entry = { id: canCoalesce && last ? last.id : createId('history'), label, timestamp: now, settings: structuredClone(edits) };
   if (canCoalesce) history[history.length - 1] = entry;
   else history.push(entry);

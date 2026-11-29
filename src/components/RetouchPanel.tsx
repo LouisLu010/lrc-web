@@ -34,7 +34,7 @@ export function RetouchPanel({ settings, source, sampling, strokes, selectedId, 
       {strokes.map((stroke, index) => <button key={stroke.id} className={`retouch-stroke-row ${selectedId === stroke.id ? 'selected' : ''}`} onClick={() => onSelect(stroke.id)} aria-pressed={selectedId === stroke.id}><span className="retouch-stroke-dot" />{stroke.mode === 'heal' ? '修复' : '仿制'}笔触 {index + 1}<small>{stroke.opacity}%</small></button>)}
       {!strokes.length ? <p className="panel-note">尚未添加笔触。</p> : null}
     </div>
-    <div className="button-row retouch-delete-actions"><button className="button" disabled={!selected} onClick={() => { if (selected) onDelete(selected.id); }}><Trash2 size={13} />删除笔触</button><button className="button" disabled={!strokes.length} onClick={onClear}>清空笔触</button></div>
+    <div className="button-row retouch-delete-actions"><button className="button" disabled={!selected} onClick={() => { if (selected) onDelete(selected.id); }}><Trash2 size={13} />删除笔触</button><button className="button" onClick={onClear}>清空笔触</button></div>
     {strokes.length >= MAX_RETOUCH_STROKES ? <p className="panel-note" role="status">已达到笔触上限，请删除不需要的笔触后继续。</p> : null}
   </Panel>;
 }

@@ -65,7 +65,8 @@ export function ToneCurve({ points, channels, onChange }: Props) {
   const finish = (event: PointerEvent<SVGSVGElement>, commit: boolean) => {
     if (drag.current?.pointer !== event.pointerId) return;
     const gesture = drag.current; cancel();
-    if (commit && isCurrent(gesture)) onChange(gesture.channel, gesture.points, true);
+    const changed = gesture.points.length !== source.length || gesture.points.some((point, index) => point.x !== source[index].x || point.y !== source[index].y);
+    if (commit && isCurrent(gesture) && changed) onChange(gesture.channel, gesture.points, true);
   };
   const remove = (selectedIndex = index) => {
     if (selectedIndex <= 0 || selectedIndex >= source.length - 1) return;

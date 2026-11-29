@@ -41,6 +41,37 @@ afterEach(async () => {
 });
 
 describe('curve gesture boundaries', () => {
+  it('selects an existing point without broadcasting a curve to other photos', async () => {
+    await render(defaultCurve(), defaultChannelCurves());
+    const selected = editor().querySelectorAll('circle')[1];
+    await pointer('pointerdown', selected, 60, 120); await pointer('pointerup', editor(), 60, 120);
+    expect(selected.getAttribute('aria-pressed')).toBe('true');
+    expect(captured.size).toBe(0); expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('commits a newly added point without requiring a drag', async () => {
+    await render(defaultCurve(), defaultChannelCurves());
+    await pointer('pointerdown', editor(), 90, 110); await pointer('pointerup', editor(), 90, 110);
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange.mock.calls[0][1]).toHaveLength(defaultCurve().length + 1);
+    expect(onChange.mock.calls[0][1]).toContainEqual({ x: 0.375, y: 0.3125 });
+  });
+
+  it('does not broadcast an existing point dragged back to its starting value', async () => {
+    await render(defaultCurve(), defaultChannelCurves());
+    await startDrag(); await pointer('pointermove', editor(), 120, 80); await pointer('pointerup', editor(), 120, 80);
+    expect(captured.size).toBe(0); expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('continues to publish explicit neutral resets for other selected photos', async () => {
+    const points = defaultCurve(); await render(points, defaultChannelCurves());
+    await act(async () => { (container.querySelector('[aria-label="重置RGB曲线"]') as HTMLButtonElement).click(); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('rgb', points, true);
+    onChange.mockClear();
+    await act(async () => { editor().dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Home' })); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('rgb', points, false);
+  });
+
   it.each(['ctrlKey', 'metaKey'] as const)('cancels a draft with %s+Z and leaves ordinary undo available', async modifier => {
     await render(defaultCurve(), defaultChannelCurves());
     const original = outline(); const globalUndo = vi.fn();

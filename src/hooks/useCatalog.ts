@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { Album, EditSettings, Photo, PhotoRecord, Preset } from '../types';
-import { applyPhotoEdits, createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
+import { createId, hydratePhoto, importPhotoFile, normalizePhotoPatch, releasePhoto, restorePhotoHistory } from '../lib/catalog';
 import { defaultEdits } from '../lib/defaults';
 import { loadCatalog, saveCatalogChanges } from '../lib/storage';
-import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot, restorePhotoSnapshot } from '../lib/photo-versions';
+import { addPhotoSnapshot, createVirtualPhoto, removePhotoSnapshot } from '../lib/photo-versions';
+import { applySessionEdit, createEditSession, moveSessionHistory, type EditResolver, type EditSession, type EditSessionOptions } from '../lib/edit-session';
 import type { CatalogRestoreResult } from '../lib/catalog-archive';
 import { normalizeSmartCollectionDefinition, type SmartCollectionDefinition } from '../lib/smart-collections';
 import { MAX_USER_PRESETS, PresetLibrarySizeError, validateUserPresetLibrary, validateUserPresets } from '../lib/user-presets';
@@ -36,6 +37,7 @@ export function useCatalog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [, refreshHistory] = useState(0);
   const photosRef = useRef<Photo[]>([]);
   const albumsRef = useRef<Album[]>([]);
   const presetsRef = useRef<Preset[]>([]);
@@ -54,6 +56,15 @@ export function useCatalog() {
   const archiveWriting = useRef(false);
   const revisionRef = useRef(0);
   const writeConflict = useRef(false);
+  const editSession = useRef(createEditSession());
+  const editRevision = useRef(0);
+  const asyncGeneration = useRef(0);
+
+  const setEditSession = useCallback((value: EditSession) => {
+    if (value === editSession.current) return;
+    editSession.current = value;
+    refreshHistory(revision => revision + 1);
+  }, []);
 
   const ensureWritable = useCallback(() => {
     if (!mounted.current) return false;
@@ -130,13 +141,22 @@ export function useCatalog() {
     setSelectedIdState(next);
   }, []);
 
-  const setPhotos: Dispatch<SetStateAction<Photo[]>> = useCallback((value) => {
+  const publishPhotos = useCallback((value: SetStateAction<Photo[]>, trackedEdit = false) => {
     if (!ensureWritable()) return;
     const previous = photosRef.current;
     const next = typeof value === 'function' ? value(previous) : value;
     if (next === previous || (next.length === previous.length && next.every((photo, index) => photo === previous[index]))) return;
     const previousById = new Map(previous.map((photo) => [photo.id, photo]));
+    const nextById = new Map(next.map(photo => [photo.id, photo]));
     const nextIds = new Set(next.map((photo) => photo.id));
+    const editsChanged = previous.some(photo => {
+      const updated = nextById.get(photo.id);
+      return !updated || updated.edits !== photo.edits || updated.history !== photo.history || updated.historyIndex !== photo.historyIndex || updated.url !== photo.url || updated.blob !== photo.blob || updated.previewBlob !== photo.previewBlob;
+    });
+    if (editsChanged) {
+      editRevision.current++;
+      if (!trackedEdit) setEditSession(createEditSession(false));
+    }
     for (const photo of next) {
       if (previousById.get(photo.id) !== photo) dirtyPhotos.current.set(photo.id, photo);
       deletedPhotos.current.delete(photo.id);
@@ -152,7 +172,9 @@ export function useCatalog() {
     setPhotosState(next);
     if (!next.some((photo) => photo.id === selectedRef.current)) setSelectedId(next[0]?.id ?? null);
     if (dirtyPhotos.current.size || deletedPhotos.current.size) scheduleSave();
-  }, [ensureWritable, scheduleSave, setSelectedId]);
+  }, [ensureWritable, scheduleSave, setSelectedId, setEditSession]);
+
+  const setPhotos: Dispatch<SetStateAction<Photo[]>> = useCallback(value => { publishPhotos(value); }, [publishPhotos]);
 
   const setAlbums: Dispatch<SetStateAction<Album[]>> = useCallback((value) => {
     if (!ensureWritable()) return;
@@ -180,6 +202,8 @@ export function useCatalog() {
     catalogLoaded.current = false;
     writeConflict.current = false;
     lifecycle.current++;
+    setEditSession(createEditSession());
+    asyncGeneration.current++;
     setCanWrite(false);
     let cancelled = false;
     void loadCatalog().then((catalog) => {
@@ -218,34 +242,97 @@ export function useCatalog() {
       void flushPending();
       photosRef.current.forEach(releasePhoto);
     };
-  }, [flushPending, setSelectedId]);
+  }, [flushPending, setSelectedId, setEditSession]);
 
   const updatePhoto = useCallback((id: string, patch: Partial<PhotoRecord>) => {
     const normalized = normalizePhotoPatch(patch);
     setPhotos((current) => current.map((photo) => photo.id === id ? { ...photo, ...normalized, id: photo.id, url: photo.url } : photo));
   }, [setPhotos]);
 
+  const commitEdits = useCallback((ids: readonly string[], resolve: EditResolver, label: string, options: EditSessionOptions = {}): 'applied' | 'unchanged' | 'failed' => {
+    if (!ensureWritable()) return 'failed';
+    asyncGeneration.current++;
+    try {
+      const result = applySessionEdit(photosRef.current, editSession.current, ids, resolve, label, options);
+      if (result.status === 'missing') { setError('部分目标照片已不存在，此次批量调整未应用。'); return 'failed'; }
+      setEditSession(result.session);
+      if (result.status === 'unchanged') return 'unchanged';
+      publishPhotos(result.photos, true);
+      return 'applied';
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '无法完成此次调整，所有目标照片均保持原状。');
+      return 'failed';
+    }
+  }, [ensureWritable, publishPhotos, setEditSession]);
+
+  const editPhotos = useCallback((ids: readonly string[], resolve: EditResolver, label: string, options: EditSessionOptions = {}): boolean => commitEdits(ids, resolve, label, options) === 'applied', [commitEdits]);
+
   const updateEdits = useCallback((patch: Partial<EditSettings>, label: string) => {
     const id = selectedRef.current;
-    setPhotos((current) => current.map((photo) => photo.id === id ? applyPhotoEdits(photo, patch, label) : photo));
-  }, [setPhotos]);
+    if (id) editPhotos([id], () => patch, label);
+  }, [editPhotos]);
+
+  const runAsyncEdits = useCallback(async (ids: readonly string[], producer: (photo: Photo) => Promise<Partial<EditSettings>>, label: string): Promise<'applied' | 'unchanged' | 'stale' | 'failed'> => {
+    if (!ensureWritable()) return 'failed';
+    const targetIds = Object.freeze([...new Set(ids)]);
+    if (!targetIds.length) return 'unchanged';
+    const byId = new Map(photosRef.current.map(photo => [photo.id, photo]));
+    if (targetIds.some(id => !byId.has(id))) { setError('部分目标照片已不存在，此次批量调整未应用。'); return 'failed'; }
+    const generation = ++asyncGeneration.current;
+    const startedInLifecycle = lifecycle.current;
+    const revision = editRevision.current;
+    const stale = () => !mounted.current || lifecycle.current !== startedInLifecycle || asyncGeneration.current !== generation || editRevision.current !== revision || writeConflict.current || archiveWriting.current;
+    const patches = new Map<string, Partial<EditSettings>>();
+    try {
+      for (const id of targetIds) {
+        if (stale()) return 'stale';
+        const photo = byId.get(id)!;
+        patches.set(id, structuredClone(await producer({ ...photo, edits: structuredClone(photo.edits) })));
+      }
+      if (stale()) return 'stale';
+      return commitEdits(targetIds, (_edits, photo) => patches.get(photo.id)!, label, { coalesceKey: false });
+    } catch (cause) {
+      if (stale()) return 'stale';
+      setError(cause instanceof Error ? cause.message : '自动调整失败，所有目标照片均保持原状。');
+      return 'failed';
+    }
+  }, [commitEdits, ensureWritable]);
 
   const restoreHistory = useCallback((index: number) => {
+    if (!ensureWritable()) return;
+    asyncGeneration.current++;
     const id = selectedRef.current;
-    setPhotos((current) => current.map((photo) => photo.id === id ? restorePhotoHistory(photo, index) : photo));
-  }, [setPhotos]);
+    const photo = photosRef.current.find(item => item.id === id);
+    if (!photo || !Number.isInteger(index) || index < 0 || index >= photo.history.length) return;
+    setEditSession(createEditSession());
+    publishPhotos(current => current.map(item => item.id === id ? restorePhotoHistory(item, index) : item), true);
+  }, [ensureWritable, publishPhotos, setEditSession]);
 
-  const undo = useCallback(() => {
-    const photo = photosRef.current.find((item) => item.id === selectedRef.current);
-    if (photo) restoreHistory(photo.historyIndex - 1);
-  }, [restoreHistory]);
+  const moveHistory = useCallback((direction: 'undo' | 'redo') => {
+    if (!ensureWritable()) return;
+    asyncGeneration.current++;
+    const result = moveSessionHistory(photosRef.current, editSession.current, direction);
+    setEditSession(result.session);
+    if (result.status === 'blocked') { setError('原批次中的照片或历史已变化，无法完整撤销或重做。请在历史面板中选择需要恢复的步骤。'); return; }
+    if (result.status === 'applied') { publishPhotos(result.photos, true); return; }
+    if (!editSession.current.legacyHistory) return;
+    const photo = photosRef.current.find(item => item.id === selectedRef.current);
+    if (!photo) return;
+    const index = photo.historyIndex + (direction === 'undo' ? -1 : 1);
+    if (index < 0 || index >= photo.history.length) return;
+    // 退回载入前的逐图历史时，移除未应用批次的重做分支，避免日后只重放半批。
+    const redoIds = new Set(editSession.current.redo.flatMap(command => command.targetIds));
+    setEditSession(createEditSession());
+    publishPhotos(current => current.map(item => {
+      const retained = redoIds.has(item.id) && item.historyIndex < item.history.length - 1 ? { ...item, history: item.history.slice(0, item.historyIndex + 1) } : item;
+      return item.id === photo.id ? restorePhotoHistory(retained, index) : retained;
+    }), true);
+  }, [ensureWritable, publishPhotos, setEditSession]);
 
-  const redo = useCallback(() => {
-    const photo = photosRef.current.find((item) => item.id === selectedRef.current);
-    if (photo) restoreHistory(photo.historyIndex + 1);
-  }, [restoreHistory]);
+  const undo = useCallback(() => { moveHistory('undo'); }, [moveHistory]);
+  const redo = useCallback(() => { moveHistory('redo'); }, [moveHistory]);
 
-  const resetEdits = useCallback(() => { updateEdits(defaultEdits(), '重置调整'); }, [updateEdits]);
+  const resetEdits = useCallback(() => { const id = selectedRef.current; if (id) editPhotos([id], () => defaultEdits(), '重置调整', { coalesceKey: false }); }, [editPhotos]);
 
   const importFiles = useCallback((files: File[]): Promise<void> => {
     const startedInLifecycle = lifecycle.current;
@@ -410,10 +497,11 @@ export function useCatalog() {
   const restoreSnapshot = useCallback((id: string): boolean => {
     if (!ensureWritable()) return false;
     const photo = photosRef.current.find(item => item.id === selectedRef.current);
-    if (!photo?.snapshots?.some(snapshot => snapshot.id === id)) return false;
-    setPhotos(current => current.map(item => item.id === photo.id ? restorePhotoSnapshot(item, id) : item));
+    const snapshot = photo?.snapshots?.find(snapshot => snapshot.id === id);
+    if (!photo || !snapshot) return false;
+    editPhotos([photo.id], () => snapshot.settings, `恢复快照：${snapshot.name}`, { coalesceKey: false });
     return true;
-  }, [ensureWritable, setPhotos]);
+  }, [ensureWritable, editPhotos]);
 
   const deleteSnapshot = useCallback((id: string) => {
     const selected = selectedRef.current;
@@ -433,6 +521,7 @@ export function useCatalog() {
     const cancelled = () => !mounted.current || lifecycle.current !== startedInLifecycle;
     const restore = async (): Promise<CatalogRestoreResult> => {
       if (cancelled() || !ensureWritable()) throw new Error('The catalog is not ready for restore.');
+      asyncGeneration.current++;
       setBusy(true);
       const hydrated: Photo[] = [];
       try {
@@ -457,6 +546,7 @@ export function useCatalog() {
         revisionRef.current++;
         if (cancelled()) { hydrated.forEach(releasePhoto); return result; }
         photosRef.current = [...photosRef.current, ...hydrated];
+        setEditSession(createEditSession());
         albumsRef.current = nextAlbums;
         presetsRef.current = nextPresets;
         setPhotosState(photosRef.current);
@@ -482,13 +572,17 @@ export function useCatalog() {
     const operation = importQueue.current.then(restore, restore);
     importQueue.current = operation.then(() => undefined, () => undefined);
     return operation;
-  }, [ensureWritable, flushPending, setSelectedId]);
+  }, [ensureWritable, flushPending, setSelectedId, setEditSession]);
+
+  const activePhoto = photos.find(photo => photo.id === selectedId) ?? null;
+  const canUndo = canWrite && (editSession.current.undo.length > 0 || editSession.current.legacyHistory && !!activePhoto && activePhoto.historyIndex > 0);
+  const canRedo = canWrite && (editSession.current.redo.length > 0 || editSession.current.legacyHistory && !!activePhoto && activePhoto.historyIndex < activePhoto.history.length - 1);
 
   return {
     photos, setPhotos, albums, setAlbums, presets, setPresets, selectedId, setSelectedId,
-    activePhoto: photos.find((photo) => photo.id === selectedId) ?? null,
+    activePhoto,
     ready, canWrite, busy, error, setError, saveState,
-    importFiles, updatePhoto, updateEdits, undo, redo, restoreHistory, resetEdits,
+    importFiles, updatePhoto, updateEdits, editPhotos, runAsyncEdits, undo, redo, canUndo, canRedo, restoreHistory, resetEdits,
     removePhotos, createAlbum, addToAlbum, createVirtualCopy, createSnapshot, restoreSnapshot, deleteSnapshot,
     backupCatalog, restoreCatalog,
     saveSmartCollection, removeSmartCollection, savePreset, removePreset, importPresets,

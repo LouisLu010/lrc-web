@@ -179,11 +179,11 @@ describe('manual transform panel', () => {
       expect(host.textContent).toContain('透明边缘');
       expect(host.textContent).not.toContain('Upright');
       await act(async () => { host.querySelector('label[for="slider-垂直透视"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
-      expect(onChange).toHaveBeenCalledWith(settings(), '垂直透视');
+      expect(onChange).toHaveBeenCalledWith(settings(), '垂直透视', { kind: 'paths', paths: ['perspective.vertical'] });
       await act(async () => { (host.querySelector('[aria-label="重置透视变换"]') as HTMLButtonElement).click(); });
-      expect(onChange).toHaveBeenLastCalledWith(settings(), '重置透视变换');
+      expect(onChange).toHaveBeenLastCalledWith(settings(), '重置透视变换', { kind: 'paths', paths: ['perspective'] });
       await act(async () => { root.render(createElement(TransformPanel, { value: settings(), onChange })); });
-      expect((host.querySelector('[aria-label="重置透视变换"]') as HTMLButtonElement).disabled).toBe(true);
+      expect((host.querySelector('[aria-label="重置透视变换"]') as HTMLButtonElement).disabled).toBe(false);
       expect((host.querySelector('[aria-label="变换缩放"]') as HTMLInputElement).value).toBe('100');
     } finally {
       await act(async () => { root.unmount(); });

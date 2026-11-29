@@ -4,7 +4,7 @@ import { createMaskSampler, DEFAULT_MASK_BRUSH, MAX_MASK_POINTS, MAX_MASK_STROKE
 import { loadImage } from '../lib/image-engine';
 import './local-masks.css';
 
-interface Props { mask: LocalMask; imageWidth: number; imageHeight: number; sourceUrl: string; showOverlay: boolean; onChange: (patch: Partial<LocalMask>, label: string) => void }
+interface Props { mask: LocalMask; imageWidth: number; imageHeight: number; sourceUrl: string; showOverlay: boolean; onChange: (patch: Partial<LocalMask>, label: string, intent?: import('../lib/local-edit-intent').LocalEditIntent) => void }
 interface Gesture { pointerId: number; kind: 'brush' | 'move' | 'shape'; start: MaskPoint; initial: LocalMask; draft: LocalMask }
 
 export function MaskOverlay({ mask, imageWidth, imageHeight, sourceUrl, showOverlay, onChange }: Props) {
@@ -88,7 +88,8 @@ export function MaskOverlay({ mask, imageWidth, imageHeight, sourceUrl, showOver
       const context = sample.getContext('2d')!;
       context.drawImage(source, Math.min(source.naturalWidth - 1, Math.floor(point.x * source.naturalWidth)), Math.min(source.naturalHeight - 1, Math.floor(point.y * source.naturalHeight)), 1, 1, 0, 0, 1, 1);
       const pixel = context.getImageData(0, 0, 1, 1).data;
-      onChange({ colorRange: { tolerance: 25, smoothness: 30, ...mask.colorRange, color: [pixel[0], pixel[1], pixel[2]] } }, '蒙版颜色取样'); return;
+      const color: [number, number, number] = [pixel[0], pixel[1], pixel[2]];
+      onChange({ colorRange: { tolerance: 25, smoothness: 30, ...mask.colorRange, color } }, '蒙版颜色取样', { kind: 'mask-update', source: mask, change: { colorRange: { color } } }); return;
     }
     let next = mask;
     if (mask.type === 'brush') {
@@ -133,11 +134,14 @@ export function MaskOverlay({ mask, imageWidth, imageHeight, sourceUrl, showOver
     move(event);
     gesture.current = null; setDraft(null);
     if (root.current?.hasPointerCapture(event.pointerId)) root.current.releasePointerCapture(event.pointerId);
-    if (state.kind === 'brush') onChange({ strokes: state.draft.strokes }, `蒙版笔触 ${state.draft.strokes!.length}`);
+    if (state.kind === 'brush') onChange({ strokes: state.draft.strokes }, `蒙版笔触 ${state.draft.strokes!.length}`, { kind: 'mask-stroke', source: mask, stroke: state.draft.strokes!.at(-1)! });
     else {
       const point = pointAt(event);
-      if (state.kind === 'shape' && Math.hypot((point.x - state.start.x) * imageWidth, (point.y - state.start.y) * imageHeight) < 2) onChange({ x: point.x, y: point.y }, '移动蒙版');
-      else onChange({ x: state.draft.x, y: state.draft.y, radius: state.draft.radius, radiusY: state.draft.radiusY, angle: state.draft.angle }, state.kind === 'move' ? '移动蒙版' : '绘制蒙版');
+      if (state.kind === 'move') {
+        if (state.draft.x !== state.initial.x || state.draft.y !== state.initial.y) onChange({ x: state.draft.x, y: state.draft.y }, '移动蒙版');
+      }
+      else if (Math.hypot((point.x - state.start.x) * imageWidth, (point.y - state.start.y) * imageHeight) < 2) onChange({ x: point.x, y: point.y }, '移动蒙版');
+      else onChange({ x: state.draft.x, y: state.draft.y, radius: state.draft.radius, radiusY: state.draft.radiusY, angle: state.draft.angle }, '绘制蒙版');
     }
   }
 
@@ -154,7 +158,7 @@ export function MaskOverlay({ mask, imageWidth, imageHeight, sourceUrl, showOver
       {current.type === 'radial' && <g transform={`rotate(${current.angle ?? 0} ${cx} ${cy})`}><ellipse cx={cx} cy={cy} rx={current.radius * imageWidth} ry={(current.radiusY ?? current.radius) * imageHeight} fill="none" stroke="white" vectorEffect="non-scaling-stroke" /><ellipse cx={cx} cy={cy} rx={current.radius * imageWidth * (1 - (current.feather ?? 100) / 100)} ry={(current.radiusY ?? current.radius) * imageHeight * (1 - (current.feather ?? 100) / 100)} fill="none" stroke="#ffffffaa" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" /></g>}
       {current.type === 'linear' && [-1, 0, 1].map(offset => <line key={offset} x1={cx + vectorX * extent * offset - vectorY * imageWidth * 2} y1={cy + vectorY * extent * offset + vectorX * imageWidth * 2} x2={cx + vectorX * extent * offset + vectorY * imageWidth * 2} y2={cy + vectorY * extent * offset - vectorX * imageWidth * 2} stroke="white" strokeDasharray={offset ? '5 5' : undefined} vectorEffect="non-scaling-stroke" />)}
     </svg>
-    {(mask.type === 'radial' || mask.type === 'linear') && <button className="local-mask-center" aria-label="拖动蒙版中心" style={{ left: `${current.x * 100}%`, top: `${current.y * 100}%` }} onPointerDown={event => start(event, true)} onKeyDown={event => { const steps: Record<string, MaskPoint> = { ArrowLeft: { x: -0.01, y: 0 }, ArrowRight: { x: 0.01, y: 0 }, ArrowUp: { x: 0, y: -0.01 }, ArrowDown: { x: 0, y: 0.01 } }; const step = steps[event.key]; if (step) { event.preventDefault(); event.stopPropagation(); onChange({ x: Math.max(0, Math.min(1, mask.x + step.x)), y: Math.max(0, Math.min(1, mask.y + step.y)) }, '移动蒙版'); } }} />}
+    {(mask.type === 'radial' || mask.type === 'linear') && <button className="local-mask-center" aria-label="拖动蒙版中心" style={{ left: `${current.x * 100}%`, top: `${current.y * 100}%` }} onPointerDown={event => start(event, true)} onKeyDown={event => { const steps: Record<string, MaskPoint> = { ArrowLeft: { x: -0.01, y: 0 }, ArrowRight: { x: 0.01, y: 0 }, ArrowUp: { x: 0, y: -0.01 }, ArrowDown: { x: 0, y: 0.01 } }; const step = steps[event.key]; if (step) { event.preventDefault(); event.stopPropagation(); onChange(step.x ? { x: Math.max(0, Math.min(1, mask.x + step.x)) } : { y: Math.max(0, Math.min(1, mask.y + step.y)) }, '移动蒙版'); } }} />}
     {mask.type === 'brush' && cursor && <span className={`local-mask-cursor ${brush.mode === 'erase' || alt ? 'is-eraser' : ''}`} style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%`, width: `${brush.radius * shortest / imageWidth * 200}%`, height: `${brush.radius * shortest / imageHeight * 200}%` }}><span style={{ inset: `${brush.feather / 2}%` }} /></span>}
     {error && <div className="local-mask-warning" role="alert">{error}</div>}
   </div>;

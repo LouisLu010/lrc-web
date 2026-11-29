@@ -241,6 +241,15 @@ input[type='range']:focus-visible::-webkit-slider-thumb { background: var(--acce
 .filmstrip-toolbar { height: 34px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #2d2d31; background: #202023; padding: 0 16px; gap: 15px; font-size: 10px; }
 .filmstrip-toolbar strong { font-size: 10px; font-weight: 500; white-space: nowrap; }
 .filmstrip-toolbar .text-button { font-size: 10px; }
+.auto-sync-control { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.auto-sync-control > button { display: flex; align-items: center; gap: 6px; padding: 5px 0; font-size: 10px; }
+.auto-sync-track { width: 23px; height: 13px; padding: 2px; display: block; background: #45454c; border-radius: 10px; }
+.auto-sync-track > span { display: block; width: 9px; height: 9px; border-radius: 50%; background: #c4c4cd; transition: transform 120ms; }
+.auto-sync-control.enabled { color: #e1bd78; }
+.auto-sync-control.enabled .auto-sync-track { background: #8a6932; }
+.auto-sync-control.enabled .auto-sync-track > span { background: #ffe1a9; transform: translateX(10px); }
+.auto-sync-target { font-size: 9px; color: #99999f; }
+.auto-sync-control.enabled .auto-sync-target { color: #dfbd7f; }
 .filmstrip-photos { display: flex; gap: 10px; padding: 11px 17px 9px; height: 127px; overflow-x: auto; overflow-y: hidden; align-items: stretch; }
 .filmstrip-photo { position: relative; flex: 0 0 146px; min-width: 0; background: #1b1b1e; border: 1px solid #414146; padding: 5px 5px 0; display: flex; flex-direction: column; border-radius: 2px; overflow: hidden; }
 .filmstrip-photo.selected { border-color: #698299; background: #303a44; }
@@ -342,6 +351,12 @@ kbd { font: 9px ui-monospace, monospace; color: #babac9; border: 1px solid #4747
   .filmstrip-toolbar .toolbar-group { gap: 5px; }
   .filmstrip-toolbar .toolbar-group > .icon-button { width: 19px; }
   .filmstrip-selected, .filmstrip-toolbar .text-button { display: none; }
+  .filmstrip-navigation { min-width: 0; }
+  .filmstrip-navigation strong { overflow: hidden; text-overflow: ellipsis; max-width: 60px; }
+  .filmstrip-count, .filmstrip-navigation .toolbar-separator { display: none; }
+  .auto-sync-control { gap: 5px; }
+  .auto-sync-control > button { font-size: 9px; gap: 4px; }
+  .auto-sync-target { font-size: 8px; }
   .filmstrip-toolbar strong { font-size: 9px; }
   .filmstrip-photos { height: 100px; padding: 8px 10px; gap: 8px; }
   .filmstrip-photo { flex-basis: 111px; padding: 3px 3px 0; }

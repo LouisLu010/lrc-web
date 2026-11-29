@@ -32,10 +32,10 @@
     <status>partial：常用色调、四区域参数曲线与三分界、RGB 合成与红绿蓝独立点曲线、HSL 与分级；仍缺照片内曲线目标调整、点颜色、校准、相机配置文件与结果等同性验证。参数曲线采用独立的平滑单调浏览器算法，图内拖动松手后提交照片效果，尚无拖动中的实时照片预览。</status>
     <evidence>src/lib/channel-curves.test.ts；e2e/channel-curves.spec.ts，独立通道像素、黑白染色、旧目录兼容、手势历史与导出。src/lib/parametric-curve.test.ts；src/lib/parametric-integration.test.ts；e2e/parametric-curve.spec.ts，区域作用、极值单调、分界约束与键盘焦点、旧数据恒等、复制/预设、手势历史、PNG 全像素及归档往返。</evidence>
   </spec-entry>
-  <spec-entry category="arch" keywords="presets,sync,copy" date="2026-11-29" source="src/lib/edit-transfer.ts:1;src/lib/defaults.ts:1">
+  <spec-entry category="arch" keywords="presets,sync,copy" date="2026-11-29" source="src/lib/edit-transfer.ts:1;src/lib/edit-intent.ts:1;src/lib/edit-session.ts:1;src/hooks/useCatalog.ts:1">
     <requirement>选择参数复制同步、自动同步、用户预设保存/组织/导入/导出、自适应预设。</requirement>
-    <status>partial：分组复制同步、内置与用户预设库，支持选择参数保存、分组和本应用 JSON 导入导出；仍缺自动同步、XMP 预设兼容及自适应预设。</status>
-    <evidence>src/lib/user-presets.test.ts；e2e/user-presets.spec.ts，选择性参数保留、跨浏览器 JSON 导入与损坏拒绝；目录 ZIP 包含用户预设。</evidence>
+    <status>partial：分组复制同步、内置与用户预设库、修改模块多选自动同步、逐图自动分析及会话内整批撤销。嵌套滑块保留其他字段，蒙版和修复按 ID 添加或更新；刷新后每图历史保留，跨图命令关系尚不持久化。仍缺 XMP 预设兼容、自适应预设、内容对齐及全部 Adobe 批量行为等同性验证。</status>
+    <evidence>src/lib/user-presets.test.ts；e2e/user-presets.spec.ts，选择性参数保留、跨浏览器 JSON 导入与损坏拒绝；目录 ZIP 包含用户预设。src/lib/edit-intent.test.ts；src/lib/local-edit-intent.test.ts；src/lib/edit-session.test.ts；src/hooks/useCatalog.test.ts；e2e/auto-sync.spec.ts，具体参数范围、同值重置、整批历史和失败处理、图层追加、选择变化及刷新。</evidence>
   </spec-entry>
   <spec-entry category="arch" keywords="mask,brush,range" date="2026-11-29" source="src/lib/local-masks.ts:1;https://helpx.adobe.com/lightroom-classic/help/masking.html">
     <requirement>画笔、线性/径向渐变、范围选区、加减交集、蒙版管理、全部局部调整参数与 AI 选区。</requirement>

@@ -1,11 +1,12 @@
 import { useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { defaultColorGrading, type ColorGradeTone, type ColorGradingSettings } from '../lib/color-grading';
+import type { EditIntent, EditPath } from '../lib/edit-intent';
 import { Panel, Slider } from './Controls';
 import './color-grading.css';
 
 interface Props {
   value: ColorGradingSettings;
-  onChange: (value: ColorGradingSettings, label: string) => void;
+  onChange: (value: ColorGradingSettings, label: string, intent?: EditIntent) => void;
 }
 
 type ToneName = 'shadows' | 'midtones' | 'highlights' | 'global';
@@ -24,14 +25,15 @@ export function ColorGradingPanel({ value, onChange }: Props) {
   const name = TONES.find((item) => item.key === active)!.label;
   const angle = tone.hue * Math.PI / 180;
   const radius = Math.min(100, Math.max(0, tone.saturation)) * 0.46;
-  const updateTone = (patch: Partial<ColorGradeTone>) => onChange({ ...value, [active]: { ...tone, ...patch } }, `色彩分级：${name}`);
+  const updateTone = (patch: Partial<ColorGradeTone>) => onChange({ ...value, [active]: { ...tone, ...patch } }, `色彩分级：${name}`, { kind: 'paths', paths: (Object.keys(patch) as (keyof ColorGradeTone)[]).map((key): EditPath => `colorGrading.${active}.${key}`) });
   const setWheelPoint = (event: PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const x = (event.clientX - rect.left - rect.width / 2) / (rect.width * 0.46);
     const y = (event.clientY - rect.top - rect.height / 2) / (rect.height * 0.46);
     const distance = Math.hypot(x, y);
-    const hue = distance < 0.02 ? tone.hue : (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
-    updateTone({ hue: Math.round(hue), saturation: Math.round(Math.min(1, distance) * 100) });
+    const saturation = Math.round(Math.min(1, distance) * 100);
+    if (distance < 0.02) updateTone({ saturation });
+    else updateTone({ hue: Math.round((Math.atan2(y, x) * 180 / Math.PI + 360) % 360), saturation });
   };
   const onWheelKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.shiftKey ? 10 : 1;
@@ -47,7 +49,7 @@ export function ColorGradingPanel({ value, onChange }: Props) {
     }
   };
 
-  return <Panel title="色彩分级" defaultOpen={false} action={<button className="text-button" aria-label="重置全部色彩分级" onClick={() => onChange(defaultColorGrading(), '重置色彩分级')}>重置</button>}>
+  return <Panel title="色彩分级" defaultOpen={false} action={<button className="text-button" aria-label="重置全部色彩分级" onClick={() => onChange(defaultColorGrading(), '重置色彩分级', { kind: 'paths', paths: ['colorGrading'] })}>重置</button>}>
     <div className="color-grading-panel">
       <div className="color-grading-tabs" role="group" aria-label="色彩分级区域">
         {TONES.map((item) => <button key={item.key} type="button" aria-pressed={active === item.key} className={active === item.key ? 'active' : ''} onClick={() => setActive(item.key)}>
@@ -90,8 +92,8 @@ export function ColorGradingPanel({ value, onChange }: Props) {
       <Slider label={`${name}分级饱和度`} value={tone.saturation} min={0} max={100} onChange={(saturation) => updateTone({ saturation })} />
       <Slider label={`${name}分级明亮度`} value={tone.luminance} onChange={(luminance) => updateTone({ luminance })} />
       <div className="grading-blend-controls">
-        <Slider label="分级混合" value={value.blending} min={0} max={100} reset={50} onChange={(blending) => onChange({ ...value, blending }, '色彩分级：混合')} />
-        <Slider label="分级平衡" value={value.balance} onChange={(balance) => onChange({ ...value, balance }, '色彩分级：平衡')} />
+        <Slider label="分级混合" value={value.blending} min={0} max={100} reset={50} onChange={(blending) => onChange({ ...value, blending }, '色彩分级：混合', { kind: 'paths', paths: ['colorGrading.blending'] })} />
+        <Slider label="分级平衡" value={value.balance} onChange={(balance) => onChange({ ...value, balance }, '色彩分级：平衡', { kind: 'paths', paths: ['colorGrading.balance'] })} />
         <div className="grading-balance-legend" aria-hidden="true"><span>偏向阴影</span><span>偏向高光</span></div>
       </div>
     </div>

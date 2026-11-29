@@ -256,7 +256,9 @@ test('legacy catalog records and history gain new editing defaults without losin
   await expect(page.getByRole('spinbutton', { name: '中间调分级饱和度数值', exact: true })).toHaveValue('0');
   await openPanel(page, '变换');
   await expect(page.getByRole('spinbutton', { name: '变换缩放数值', exact: true })).toHaveValue('100');
-  await expect(page.getByRole('button', { name: '重置透视变换', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '重置透视变换', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: '重置透视变换', exact: true }).click();
+  await expect.poll(() => mainSnapshot(page)).toEqual(edited);
   await page.getByRole('button', { name: '修复工具', exact: true }).click();
   await expect(page.getByRole('group', { name: '修复画笔模式', exact: true })).toBeVisible();
   await expect(page.locator('.image-error')).toHaveCount(0);

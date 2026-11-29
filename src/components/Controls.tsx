@@ -12,15 +12,19 @@ export function Panel({ title, children, defaultOpen = true, action }: { title: 
 export function Slider({ label, value, onChange, min = -100, max = 100, step = 1, gradient, reset = 0 }: { label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; step?: number; gradient?: string; reset?: number }) {
   const [draft, setDraft] = useState(String(Number(value.toFixed(2))));
   const focused = useRef(false);
+  const changed = useRef(false);
   useEffect(() => { if (!focused.current) setDraft(String(Number(value.toFixed(2)))); }, [value]);
   const commit = () => {
+    if (!changed.current) { setDraft(String(Number(value.toFixed(2)))); return; }
+    changed.current = false;
     const number = Number(draft);
-    const next = draft.trim() && Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : value;
+    if (!draft.trim() || !Number.isFinite(number)) { setDraft(String(Number(value.toFixed(2)))); return; }
+    const next = Math.min(max, Math.max(min, number));
     setDraft(String(Number(next.toFixed(2))));
     onChange(next);
   };
   return <div className={`adjustment ${gradient ? 'color-adjustment' : ''}`}>
-    <div className="adjustment-label"><label onDoubleClick={() => onChange(reset)} htmlFor={`slider-${label}`}>{label}</label><input aria-label={`${label}数值`} className="number-input" type="number" min={min} max={max} step={step} value={draft} onFocus={() => { focused.current = true; }} onBlur={() => { focused.current = false; commit(); }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(String(value)); focused.current = false; } }} onChange={(event) => { setDraft(event.target.value); const number = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(number) && number >= min && number <= max) onChange(number); }} /></div>
+    <div className="adjustment-label"><label onDoubleClick={() => onChange(reset)} htmlFor={`slider-${label}`}>{label}</label><input aria-label={`${label}数值`} className="number-input" type="number" min={min} max={max} step={step} value={draft} onFocus={() => { focused.current = true; }} onBlur={() => { focused.current = false; commit(); }} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(String(value)); changed.current = false; focused.current = false; } }} onChange={(event) => { changed.current = true; setDraft(event.target.value); const number = Number(event.target.value); if (event.target.value !== '' && Number.isFinite(number) && number >= min && number <= max) onChange(number); }} /></div>
     <input id={`slider-${label}`} aria-label={label} type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} style={gradient ? { background: gradient } : undefined} />
   </div>;
 }
