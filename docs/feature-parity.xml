@@ -27,6 +27,11 @@
     <requirement>虚拟副本、命名快照、历史跳转、版本重命名及主版本切换。</requirement>
     <status>partial：独立副本、快照保存/恢复/删除及历史；仍缺主版本切换、快照重命名及更多批量管理。</status>
   </spec-entry>
+  <spec-entry category="arch" keywords="library,quick-develop,relative,batch" date="2026-11-29" source="src/lib/quick-develop.ts:1;src/components/QuickDevelopPanel.tsx:1;https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/using-quick-develop-panel.html;https://jkost.com/blog/2024/07/using-the-quick-develop-panel-in-lightroom-classic.html">
+    <requirement>图库快速修改的多图相对调整、大小步长、半步操作、预设、白平衡、处理方式、自动、重置及不同视图选择范围。</requirement>
+    <status>partial：网格可见多选的 11 项相对调整、单参数重置、批量预设/粘贴/复位及逐图自动，点击独立整批撤销。单张、比较和筛选视图当前仅活动照片；仍缺图库 Auto Sync、快速裁剪比例、完整白平衡预设及 Alt 切换锐化。曝光为 1/3 和 1 EV，其他参数 5/20，Shift 减半；清晰度 5/20 为当前约定，尚无 Adobe 等同性证据。RAW 与普通图片均采用现有 sRGB 相对色温/色调参数。</status>
+    <evidence>src/lib/quick-develop.test.ts；src/components/QuickDevelopPanel.test.tsx；src/components/LibraryWorkspace.test.tsx；e2e/quick-develop.spec.ts，各图原值保留、限幅、精度、原目标历史、视图范围、刷新与触屏。</evidence>
+  </spec-entry>
   <spec-entry category="arch" keywords="develop,tone,color" date="2026-11-29" source="src/lib/image-engine.ts:1;src/lib/color-grading.ts:1;src/lib/parametric-curve.ts:1;https://helpx.adobe.com/lightroom-classic/desktop/process-and-develop-photos/image-tone-color.html">
     <requirement>基本色调、白平衡、曲线、分色、黑白混色、分级、配置文件与校准。</requirement>
     <status>partial：常用色调、四区域参数曲线与三分界、RGB 合成与红绿蓝独立点曲线、HSL 与分级；仍缺照片内曲线目标调整、点颜色、校准、相机配置文件与结果等同性验证。参数曲线采用独立的平滑单调浏览器算法，图内拖动松手后提交照片效果，尚无拖动中的实时照片预览。</status>

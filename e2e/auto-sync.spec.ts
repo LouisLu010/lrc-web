@@ -291,13 +291,18 @@ test('Auto computes each selected photo separately, commits one undoable batch, 
   expect(errors).toEqual([]);
 });
 
-test('auto sync is a Develop control and Library quick adjustments remain limited to the active photo', async ({ page }) => {
+test('Develop auto sync stays independent from Library relative grid and active-photo adjustments', async ({ page }) => {
   test.setTimeout(120000); const errors = watchErrors(page);
   const names = await ready(page, 'auto-library'); const [a, b] = names;
   await selectMany(page, [b, a]); await setAuto(page, true); const before = editsOf(await records(page, names));
   await page.getByRole('navigation', { name: '工作模块', exact: true }).getByRole('button', { name: '图库', exact: true }).click();
-  await expect(toggle(page)).toHaveCount(0); await value(page, '曝光度', 0.75);
-  const expected = structuredClone(before); expected[a].exposure = 0.75; await expectEdits(page, expected);
+  await expect(toggle(page)).toHaveCount(0); await expect(page.locator('.quick-develop-targets')).toHaveText('将调整 2 张照片');
+  await page.getByRole('button', { name: '曝光度大幅增加，Shift 点击减半', exact: true }).click();
+  const expected = structuredClone(before); expected[a].exposure = expected[b].exposure = 1; await expectEdits(page, expected);
+  await page.getByRole('button', { name: '单张视图', exact: true }).click();
+  await expect(page.locator('.quick-develop-targets')).toHaveText('将调整 1 张照片');
+  await page.getByRole('button', { name: '曝光度大幅减少，Shift 点击减半', exact: true }).click({ modifiers: ['Shift'] });
+  expected[a].exposure = 0.5; await expectEdits(page, expected);
   await page.getByRole('navigation', { name: '工作模块', exact: true }).getByRole('button', { name: '修改照片', exact: true }).click();
   await expect(toggle(page)).toBeChecked(); await value(page, '对比度', 15);
   expected[a].contrast = expected[b].contrast = 15; await expectEdits(page, expected);

@@ -21,6 +21,7 @@ async function render() {
   const props: ComponentProps<typeof Inspector> = {
     photo, histogram: null, tool: 'adjust', onTool: vi.fn(), onEdit, onMetadata: vi.fn(), onAuto: vi.fn(), onReset: vi.fn(), onCopy: vi.fn(), onPaste: vi.fn(), hasCopied: false,
     maskId: null, onMask: vi.fn(), cropRatio: 0, onCropRatio: vi.fn(), onCropReset: vi.fn(), library: false,
+    quickTargetCount: 1, onQuickEdit: vi.fn(), quickPresets: [], onPreset: vi.fn(), canEdit: true,
     retouchBrush: DEFAULT_RETOUCH_BRUSH, onRetouchBrush: vi.fn(), retouchSource: null, retouchSampling: false, onRetouchSampling: vi.fn(), retouchId: null, onRetouchSelect: vi.fn(),
   };
   await act(async () => root.render(createElement(Inspector, props)));

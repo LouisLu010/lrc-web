@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { SlidersHorizontal, Crop, CircleDashed, RotateCcw, RotateCw, FlipHorizontal2, WandSparkles, Flag, X, Bandage } from 'lucide-react';
-import type { ColorLabel, EditSettings, HistogramData, HslChannel, Photo, PhotoRecord } from '../types';
+import type { ColorLabel, EditSettings, HistogramData, HslChannel, Photo, PhotoRecord, Preset } from '../types';
 import { defaultEdits, HSL_CHANNELS } from '../lib/defaults';
 import { formatBytes } from '../lib/library';
 import { Histogram } from './Histogram';
@@ -14,6 +14,8 @@ import { MaskPanel } from './MaskPanel';
 import type { RetouchBrushSettings, RetouchPoint } from '../lib/retouch';
 import { defaultDetailSettings, type DetailSettings } from '../lib/detail';
 import type { EditIntent } from '../lib/edit-intent';
+import type { QuickDevelopAction } from '../lib/quick-develop';
+import { QuickDevelopPanel } from './QuickDevelopPanel';
 
 export type EditTool = 'adjust' | 'crop' | 'mask' | 'retouch';
 export const COLOR_LABELS: { value: ColorLabel; name: string; color: string }[] = [
@@ -42,6 +44,11 @@ interface Props {
   onCropRatio: (ratio: number) => void;
   onCropReset: () => void;
   library: boolean;
+  quickTargetCount: number;
+  onQuickEdit: (action: QuickDevelopAction) => void;
+  quickPresets: Preset[];
+  onPreset: (preset: Preset) => void;
+  canEdit: boolean;
   retouchBrush: RetouchBrushSettings;
   onRetouchBrush: (patch: Partial<RetouchBrushSettings>) => void;
   retouchSource: RetouchPoint | null;
@@ -51,7 +58,7 @@ interface Props {
   onRetouchSelect: (id: string | null) => void;
 }
 
-export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
+export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, onAuto, onReset, onCopy, onPaste, hasCopied, maskId, onMask, cropRatio, onCropRatio, onCropReset, library, quickTargetCount, onQuickEdit, quickPresets, onPreset, canEdit, retouchBrush, onRetouchBrush, retouchSource, retouchSampling, onRetouchSampling, retouchId, onRetouchSelect }: Props) {
   const [hslChannel, setHslChannel] = useState<HslChannel>('orange');
   const [curveMode, setCurveMode] = useState<'point' | 'parametric'>('point');
   const edits = photo?.edits ?? defaultEdits();
@@ -83,7 +90,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <div className="button-row"><button className="button" onClick={() => onEdit({ rotation: (edits.rotation - 90 + 360) % 360 }, '逆时针旋转')} title="逆时针旋转"><RotateCcw size={15} /></button><button className="button" onClick={() => onEdit({ rotation: (edits.rotation + 90) % 360 }, '顺时针旋转')} title="顺时针旋转"><RotateCw size={15} /></button><button className="button" onClick={() => onEdit({ flipHorizontal: !edits.flipHorizontal }, '水平翻转')} title="水平翻转"><FlipHorizontal2 size={15} /></button><button className="button" onClick={() => { onCropReset(); onEdit({ crop: null, straighten: 0, rotation: 0, flipHorizontal: false }, '重置裁剪'); }}>重置</button></div>
         </Panel>}
         {tool === 'mask' && !library && <MaskPanel masks={edits.masks} selectedId={maskId} onSelect={onMask} onChange={(masks, label, intent) => onEdit({ masks }, label, intent)} />}
-        <Panel title={library ? '快速修改照片' : '基本'} action={<button className="text-button" onClick={onAuto}><WandSparkles size={12} />自动</button>}>
+        {library ? <QuickDevelopPanel photo={photo} targetCount={quickTargetCount} disabled={!canEdit} onAction={onQuickEdit} onAuto={onAuto} presets={quickPresets} onPreset={onPreset} /> : <Panel title="基本" action={<button className="text-button" onClick={onAuto}><WandSparkles size={12} />自动</button>}>
           <div className="treatment-row"><span className="muted">处理方式</span><div className="segmented"><button className={!edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: false }, '彩色')}>彩色</button><button className={edits.monochrome ? 'active' : ''} onClick={() => onEdit({ monochrome: true }, '黑白')}>黑白</button></div></div>
           <div className="profile-row"><span className="muted">配置文件</span><span>标准 sRGB</span><span className="tiny-dot" /></div>
           <div className="section-label"><span>白平衡</span><button onClick={() => onEdit({ temperature: 0, tint: 0 }, '原照白平衡')}>原照设置</button></div>
@@ -102,7 +109,7 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
           <Slider label="去朦胧" value={edits.dehaze} onChange={editNumber('dehaze', '去朦胧')} />
           <Slider label="自然饱和度" value={edits.vibrance} onChange={editNumber('vibrance', '自然饱和度')} />
           <Slider label="饱和度" value={edits.saturation} onChange={editNumber('saturation', '饱和度')} />
-        </Panel>
+        </Panel>}
         {!library && <>
           <Panel title="色调曲线" defaultOpen={false}>
             <div className="curve-mode-switch segmented" role="group" aria-label="曲线模式">
@@ -145,6 +152,6 @@ export function Inspector({ photo, histogram, tool, onTool, onEdit, onMetadata, 
         </Panel>
       </>}
     </div>
-    <div className="inspector-footer"><button className="button" onClick={onCopy} disabled={!photo}>复制设置</button><button className="button" onClick={onPaste} disabled={!photo || !hasCopied}>粘贴</button><button className="button" onClick={onReset} disabled={!photo}>复位</button></div>
+    <div className="inspector-footer"><button className="button" onClick={onCopy} disabled={!photo}>复制设置</button><button className="button" onClick={onPaste} disabled={!photo || !hasCopied || !canEdit || library && !quickTargetCount}>粘贴</button><button className="button" onClick={onReset} disabled={!photo || !canEdit || library && !quickTargetCount}>复位</button></div>
   </aside>;
 }

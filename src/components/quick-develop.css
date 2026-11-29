@@ -1,0 +1,13 @@
+.quick-develop { min-width: 0; }
+.quick-develop-targets { margin: 7px 0 2px; color: #c7d6e5; font-size: 11px; }
+.quick-develop-hint { margin: 0 0 12px; }
+.quick-develop-preset { display: flex; align-items: center; gap: 12px; margin: 8px 0; color: #a4a4af; font-size: 10px; }
+.quick-develop-preset select { flex: 1; min-width: 0; width: 0; padding: 6px 8px; font-size: 10px; }
+.quick-develop-section .section-label { margin: 12px 0 5px; }
+.quick-develop-row { display: grid; grid-template-columns: minmax(60px, 1fr) 132px; align-items: center; gap: 8px; min-height: 34px; }
+.quick-develop-label { justify-self: start; min-height: 30px; text-align: left; color: #bfc0c9; font-size: 11px; }
+.quick-develop-label:not(:disabled):hover { color: #e2edf7; text-decoration: underline; text-underline-offset: 3px; }
+.quick-develop-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; }
+.quick-develop-steps .button { min-width: 0; min-height: 28px; padding: 4px 0; border-radius: 3px; }
+.quick-develop-reset-hint { margin: 10px 0; }
+.quick-develop-reset { width: 100%; }

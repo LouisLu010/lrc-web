@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { AlertCircle, Check, ChevronDown, Database, Download, HelpCircle, ImagePlus, LoaderCircle, PanelLeftClose, PanelRightClose, X } from 'lucide-react';
-import type { Album, EditSettings, HistogramData, Module, PhotoRecord } from './types';
+import type { Album, EditSettings, HistogramData, Module, PhotoRecord, Preset } from './types';
 import { useCatalog } from './hooks/useCatalog';
-import { defaultEdits } from './lib/defaults';
+import { defaultEdits, PRESETS } from './lib/defaults';
 import { editIntentKey, resolveEditPatch, type EditIntent } from './lib/edit-intent';
 import { computeHistogram, loadImage, renderPhoto, suggestAutoEdits } from './lib/image-engine';
 import { filterPhotos, INITIAL_FILTER, type LibraryFilter } from './lib/library';
 import type { LibraryView } from './lib/library-views';
+import { QUICK_DEVELOP_LABELS, quickDevelopTargetIds, resolveQuickDevelop, type QuickDevelopAction } from './lib/quick-develop';
 import { DEFAULT_RETOUCH_BRUSH, type RetouchBrushSettings, type RetouchPoint } from './lib/retouch';
 import { selectEditSettings, type EditGroupId } from './lib/edit-transfer';
 import { Sidebar } from './components/Sidebar';
@@ -63,7 +64,9 @@ export default function App() {
   const selectedPhotos = useMemo(() => photos.filter(photo => effectiveIds.includes(photo.id)), [photos, effectiveIds]);
   const collectionName = filter.collection === 'all' ? '所有照片' : filter.collection === 'picked' ? '已标记照片' : filter.collection === 'rated' ? '精选照片' : catalog.albums.find(album => album.id === filter.collection)?.name ?? '当前集合';
   const isPublication = module !== 'develop' && module !== 'library';
-  const editTargetIds = autoSync && module === 'develop' ? effectiveIds : selectedId ? [selectedId] : [];
+  const quickTargetIds = quickDevelopTargetIds(libraryView, effectiveIds, selectedId);
+  const editTargetIds = module === 'library' ? quickTargetIds : autoSync && module === 'develop' ? effectiveIds : selectedId ? [selectedId] : [];
+  const quickPresets = useMemo(() => [...PRESETS, ...catalog.presets], [catalog.presets]);
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (!toast) return; const timeout = setTimeout(() => setToast(''), 3800); return () => clearTimeout(timeout); }, [toast]);
@@ -99,9 +102,21 @@ export default function App() {
       coalesceKey: completed ? false : `${selectedId}:${autoSync && module === 'develop'}:${editGesture.current}:${editIntentKey(patch, intent)}`,
     });
   };
+  const quickEdit = (action: QuickDevelopAction) => {
+    const label = action.kind === 'increment' ? `快速调整：${QUICK_DEVELOP_LABELS[action.field]}`
+      : action.kind === 'reset-field' ? `快速重置：${QUICK_DEVELOP_LABELS[action.field]}`
+        : action.kind === 'reset-all' ? '重置调整' : action.monochrome ? '黑白' : '彩色';
+    catalog.editPhotos(quickTargetIds, edits => resolveQuickDevelop(edits, action), label, { coalesceKey: false });
+  };
+  const applyPreset = (preset: Preset) => {
+    if (applyEdit(preset.settings, `预设：${preset.name}`, undefined, true)) notify(`已将「${preset.name}」应用到 ${editTargetIds.length} 张照片`);
+    if (module !== 'library') { setModule('develop'); setTool('adjust'); }
+  };
   const restoreSnapshot = (id: string) => {
     const snapshot = activePhoto?.snapshots?.find(item => item.id === id);
-    return snapshot ? applyEdit(snapshot.settings, `恢复快照：${snapshot.name}`, undefined, true) : false;
+    if (!activePhoto || !snapshot) return false;
+    const targets = module === 'library' ? [activePhoto.id] : editTargetIds;
+    return catalog.editPhotos(targets, () => snapshot.settings, `恢复快照：${snapshot.name}`, { coalesceKey: false });
   };
   const copySettings = () => { if (activePhoto) setDialog('copy'); };
   const pasteSettings = () => { if (clipboard && activePhoto && applyEdit(clipboard, '粘贴调整设置', undefined, true)) notify(`已将复制的调整应用到 ${editTargetIds.length} 张照片`); };
@@ -208,7 +223,7 @@ export default function App() {
     </div>
     {catalog.error && <div className="error-banner" role="alert"><AlertCircle size={15} /><span>{catalog.error}</span><button className="icon-button" aria-label="关闭提示" onClick={() => catalog.setError(null)}><X size={14} /></button></div>}
     <div className={`workspace ${sidebarHidden ? 'sidebar-hidden' : ''} ${inspectorHidden && !isPublication ? 'inspector-hidden' : ''}`}>
-      <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={(preset) => { if (applyEdit(preset.settings, `预设：${preset.name}`, undefined, true)) notify(`已将「${preset.name}」应用到 ${editTargetIds.length} 张照片`); setModule('develop'); setTool('adjust'); }} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
+      <Sidebar photos={photos} photo={activePhoto} albums={catalog.albums} collection={filter.collection} onCollection={(collection) => updateFilter({ ...INITIAL_FILTER, collection })} onAlbum={() => { if (catalog.canWrite) setDialog('album'); }} onPreset={applyPreset} onHistory={catalog.restoreHistory} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onExport={() => setDialog('export')} canExport={selectedPhotos.length > 0}
         onCreateCopy={createVirtualCopy} onCreateSnapshot={catalog.createSnapshot} onRestoreSnapshot={restoreSnapshot} onDeleteSnapshot={catalog.deleteSnapshot}
         presets={catalog.presets} canWrite={catalog.canWrite && !busy} onSavePreset={catalog.savePreset} onDeletePreset={catalog.removePreset} onImportPresets={catalog.importPresets}
         onCreateSmartCollection={() => { if (catalog.canWrite && !busy) { setEditingSmartAlbum(null); setDialog('smart'); } }}
@@ -224,6 +239,7 @@ export default function App() {
         onImport={() => { if (catalog.canWrite) setDialog('import'); }}
         onSelectAll={() => setSelectedIds(filteredPhotos.map(photo => photo.id))}
         onClearFilter={() => updateFilter(INITIAL_FILTER)}
+        onUndo={catalog.undo} onRedo={catalog.redo} canUndo={catalog.canUndo} canRedo={catalog.canRedo}
       /> : module === 'develop' ? <DevelopWorkspace
         photo={activePhoto} compare={compare} onCompare={() => { setTool('adjust'); setCompare(value => !value); }}
         tool={tool} cropRatio={cropRatio} cropResetVersion={cropResetVersion} maskId={maskId}
@@ -247,6 +263,7 @@ export default function App() {
         onCopy={copySettings} onPaste={pasteSettings} hasCopied={!!clipboard}
         maskId={maskId} onMask={setMaskId} cropRatio={cropRatio} onCropRatio={setCropRatio}
         onCropReset={() => setCropResetVersion(value => value + 1)} library={module === 'library'}
+        quickTargetCount={quickTargetIds.length} onQuickEdit={quickEdit} quickPresets={quickPresets} onPreset={applyPreset} canEdit={catalog.canWrite && !busy}
       />}
     </div>
     <Filmstrip photos={filteredPhotos} activeId={selectedId} selectedIds={effectiveIds} collectionName={collectionName} onSelect={handleSelect} onPrevious={() => navigatePhoto(-1)} onNext={() => navigatePhoto(1)} onImport={() => { if (catalog.canWrite) setDialog('import'); }} onSync={syncSettings} onDelete={() => { if (catalog.canWrite) setDialog('delete'); }} onAddToAlbum={() => { if (catalog.canWrite) setDialog('album'); }}
